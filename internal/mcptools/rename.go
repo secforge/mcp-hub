@@ -46,7 +46,7 @@ func (h *Hub) handleRename(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 
 	var link string
 	var target connstore.Target
-	var ownEchoes, agent bool
+	var ownEchoes, presence, agent bool
 	h.mu.Lock()
 	ag := h.agents[from]
 	_, toSession := h.sessions[to]
@@ -61,7 +61,7 @@ func (h *Hub) handleRename(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			return mcp.NewToolResultError("an agent connection's name is at most 16 characters: " +
 				"its conversations are named after it; nothing changed"), nil
 		}
-		link, target, ownEchoes, agent = ag.link, ag.target, ag.ownEchoes, true
+		link, target, ownEchoes, presence, agent = ag.link, ag.target, ag.ownEchoes, ag.presence, true
 	} else {
 		s, err := h.session(from)
 		if err != nil {
@@ -81,7 +81,7 @@ func (h *Hub) handleRename(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 		if target == (connstore.Target{}) {
 			target = s.connTarget
 		}
-		link, ownEchoes = target.Link, s.ownEchoes
+		link, ownEchoes, presence = target.Link, s.ownEchoes, s.presence
 		s.mu.Unlock()
 	}
 	if link == "" {
@@ -98,7 +98,7 @@ func (h *Hub) handleRename(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			from, textOfResult(res))), nil
 	}
 	on := mcp.CallToolRequest{}
-	args := map[string]any{"as": to, "link": link, "ownEchoes": ownEchoes}
+	args := map[string]any{"as": to, "link": link, "ownEchoes": ownEchoes, "presence": presence}
 	if target.Project != "" && connstore.NormalizeProject(target.Project) != connstore.CurrentProject() {
 		args["projectDir"] = target.Project
 	}

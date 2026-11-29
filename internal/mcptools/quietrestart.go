@@ -303,6 +303,9 @@ func textOfResult(res *mcp.CallToolResult) string {
 // hereNow says who else is in the conversation now, by this connection's
 // own current state.
 func (s *session) hereNow() string {
+	if !s.wantsPresence() {
+		return ""
+	}
 	conn, _ := s.activeConn()
 	if conn == nil {
 		return ""

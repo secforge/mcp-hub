@@ -35,6 +35,9 @@ type agentSession struct {
 	hub *Hub
 	// ownEchoes is hub_connect's choice for every conversation it carries.
 	ownEchoes bool
+	// presence is hub_connect's choice of join and leave notices, for
+	// every conversation it carries.
+	presence bool
 	name      string
 	link      string
 	display   string
@@ -133,6 +136,7 @@ func (h *Hub) connectAgent(placeholder *session, a *hubconn.Agent, c agentConnec
 	ag := &agentSession{
 		hub: h, name: as, link: c.link, display: c.display, target: c.target,
 		ownEchoes:   placeholder.ownEchoes,
+		presence:    placeholder.presence,
 		pusher:      harness.OpenAs(as),
 		agent:       a,
 		grants:      map[string]wire.Assignment{},

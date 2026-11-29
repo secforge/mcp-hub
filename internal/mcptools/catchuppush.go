@@ -189,6 +189,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 	s.walkStart()
 	defer s.walkEnd()
 	wantOwn := s.wantsOwnEchoes()
+	wantPresence := s.wantsPresence()
 	var held []hubconn.Event
 	heldText := ""
 	release := func(more bool) {
@@ -286,6 +287,19 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 		}
 		if !s.pushedLive(ev.Cursor) {
 			s.handedWalk(ev.Cursor)
+		}
+		if !wantPresence && isPresenceNotice(ev) {
+			// Joins and leaves not asked for: handed over without a
+			// delivery, so a confirm moves past them.
+			if len(held) > 0 {
+				if release(true); res.Err != nil {
+					break
+				}
+			}
+			s.skipEcho(ev)
+			s.restartAdd("", ev.Cursor)
+			anchor = wire.Anchor{Cursor: ev.Cursor}
+			continue
 		}
 		if !wantOwn && isOwnEcho(ev) {
 			// Not asked for: recorded as handed over so no later walk

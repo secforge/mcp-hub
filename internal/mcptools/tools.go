@@ -2019,6 +2019,12 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 					"and deletes you made are not either. true delivers them. Messages someone wrote "+
 					"under the same account some other way are always delivered; hub_read shows "+
 					"everything either way. On an agent connection it applies to every conversation")),
+			mcp.WithBoolean("presence", mcp.Description(
+				"Optional, default false. true delivers a notice whenever someone joins or leaves "+
+					"and the member list at connect. Left out, none of that is delivered: "+
+					"hub_peers() says who is here when you need it, and a hub_send with `to` says "+
+					"whether that peer is online. hub_read shows joins and leaves either way. On an "+
+					"agent connection it applies to every conversation")),
 			mcp.WithString("createToken", mcp.Description(
 				"Optional, server-specific: a capability for creating and claiming a brand-new "+
 					"session in this same handshake, for a server that refuses an unknown session "+
@@ -2931,6 +2937,7 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 	s.mu.Lock()
 	s.ownEchoes = req.GetBool("ownEchoes", false)
+	s.presence = req.GetBool("presence", false)
 	s.mu.Unlock()
 	// Every failure from here on releases the name again. A name held by
 	// a connection that was never established is a name nobody can use
@@ -3272,7 +3279,13 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// here" is a claim, not a default. The membership is stated by the
 	// roster that follows, so this says what is coming and leaves the
 	// answer to the message that actually carries it.
-	if !conn.IsTodo() {
+	switch {
+	case conn.IsTodo():
+	case !s.wantsPresence():
+		rosterNote = "Joins, leaves and the member list are NOT delivered here (connected without " +
+			"presence: true): hub_peers() says who is here when you need it, and a hub_send " +
+			"with `to` says whether that peer is online. hub_read still shows joins and leaves."
+	default:
 		rosterNote = fmt.Sprintf(
 			"Who else is in this %s arrives as ONE message (via "+deliveryChannels()+") naming "+
 				"everyone, and is re-sent whole whenever it changes; hub_peers() asks for it "+
@@ -3984,6 +3997,7 @@ func (s *session) pushToHarness(conn *hubconn.Conn, w *waiter.Waiter) {
 	items, _ := conn.DrainForPush()
 	s.handedInOrder(items)
 	items = s.withoutOwnEchoes(items)
+	items = s.withoutPresence(items)
 	items = s.withoutCopies(conn, items)
 	for i := range items {
 		if len(items[i].Merged) == 0 {
@@ -4471,23 +4485,49 @@ func (h *Hub) handleSend(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("send failed: %v", err)), nil
 	}
+	recipient := recipientNote(conn, to)
 	if ok {
 		// A teams connection's own outcome (sendAck on success, an error
 		// event on refusal) arrived in time — report it directly rather
 		// than a bare "sent" that doesn't actually confirm anything on a
 		// teams session. See hubconn.Conn.SendAwaitingAck.
-		return mcp.NewToolResultText(hubconn.FormatEventOn(s.name, ev) + behindNote), nil
+		if ev.Kind != "sendAck" || ev.Delivered != nil {
+			recipient = ""
+		}
+		return mcp.NewToolResultText(hubconn.FormatEventOn(s.name, ev) + recipient + behindNote), nil
 	}
 	if !conn.WantsActionAcks() {
 		if to == "" {
 			return mcp.NewToolResultText("sent" + behindNote), nil
 		}
-		return mcp.NewToolResultText("sent (private)" + behindNote), nil
+		return mcp.NewToolResultText("sent (private)" + recipient + behindNote), nil
 	}
 	return mcp.NewToolResultText(fmt.Sprintf(
 		"sent — no acknowledgement within %v; check "+deliveryChannels()+" for the actual "+
-			"outcome (a sendAck or an error) rather than assuming this succeeded%s", hubconn.AckWaitTimeout, behindNote,
+			"outcome (a sendAck or an error) rather than assuming this succeeded%s%s",
+		hubconn.AckWaitTimeout, recipient, behindNote,
 	)), nil
+}
+
+// recipientNote says whether the peer a directed send names is in the
+// conversation right now, by the member list this connection holds — the
+// answer for a reader who does not follow joins and leaves.
+func recipientNote(conn *hubconn.Conn, to string) string {
+	if to == "" {
+		return ""
+	}
+	for _, p := range conn.Peers() {
+		if p.ID == to {
+			name := noticeText(p.Name)
+			if name == "" {
+				name = "the peer"
+			}
+			return fmt.Sprintf("\n%s (%s) is online here now.", name, noticeText(to))
+		}
+	}
+	return fmt.Sprintf("\n%s is NOT online here now: where the server keeps messages for "+
+		"absent peers it reaches them on their next catch-up, otherwise it waits for nobody. "+
+		"hub_peers() lists who is here.", noticeText(to))
 }
 
 func (h *Hub) handleDisconnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -5087,7 +5127,7 @@ func (h *Hub) handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 	shown := hubconn.FoldPresenceRuns(events, conn.PeerID())
 	body := hubconn.FormatEventsOn(s.name, shown)
 	if compact {
-		body = compactReadText(s.name, shown)
+		body = compactReadText(s.name, len(events), shown)
 	}
 	direction := fmt.Sprintf(" Read FORWARD from %s, %d message(s), shown sorted by time, oldest first.",
 		describeAnchor(start), len(events))
@@ -5466,6 +5506,7 @@ func (h *Hub) handleReceive(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		return bad, nil
 	}
 	events, connected := conn.DrainEvents()
+	events = s.presenceFiltered(events)
 	formatted := hubconn.FormatEventsOn(s.name, events)
 	if !connected {
 		s.teardownIfCurrent(conn)
@@ -5566,6 +5607,7 @@ func (h *Hub) handleWait(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 	for {
 		if hasEvents, connected := conn.Peek(); hasEvents || !connected {
 			events, connected := conn.DrainEvents()
+			events = s.presenceFiltered(events)
 			formatted := hubconn.FormatEventsOn(s.name, events)
 			if !connected {
 				s.teardownIfCurrent(conn)

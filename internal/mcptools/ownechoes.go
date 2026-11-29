@@ -57,3 +57,60 @@ func (s *session) withoutOwnEchoes(items []hubconn.PushItem) []hubconn.PushItem 
 	}
 	return kept
 }
+
+// wantsPresence reports whether the reader asked to be told when others
+// join or leave.
+func (s *session) wantsPresence() bool {
+	if s.agent != nil {
+		return s.agent.presence
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.presence
+}
+
+// isPresenceNotice reports whether ev only says who is here: a member
+// list, or a join or leave entry.
+func isPresenceNotice(ev hubconn.Event) bool {
+	return ev.Kind == "roster" || (ev.Kind == "msg" && ev.Presence != nil)
+}
+
+// withoutPresence takes the member lists and join and leave entries out of
+// items when the reader did not ask for them. Entries with a cursor are
+// recorded as handed over, so a confirm moves past them.
+func (s *session) withoutPresence(items []hubconn.PushItem) []hubconn.PushItem {
+	if s.wantsPresence() {
+		return items
+	}
+	kept := items[:0]
+	for _, it := range items {
+		if len(it.Merged) > 0 {
+			for _, ev := range it.Merged {
+				s.skipEcho(ev)
+			}
+			continue
+		}
+		if isPresenceNotice(it.Event) {
+			s.skipEcho(it.Event)
+			continue
+		}
+		kept = append(kept, it)
+	}
+	return kept
+}
+
+// presenceFiltered is withoutPresence for a pull reader's drained events.
+func (s *session) presenceFiltered(events []hubconn.Event) []hubconn.Event {
+	if s.wantsPresence() {
+		return events
+	}
+	kept := events[:0]
+	for _, ev := range events {
+		if isPresenceNotice(ev) {
+			s.skipEcho(ev)
+			continue
+		}
+		kept = append(kept, ev)
+	}
+	return kept
+}

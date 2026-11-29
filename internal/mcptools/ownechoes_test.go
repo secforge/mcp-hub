@@ -115,3 +115,14 @@ func TestEchoesBehindAConfirmAreNotCountedAsRemaining(t *testing.T) {
 		t.Fatalf("unordered: %d", n)
 	}
 }
+
+// A directed send says whether its recipient is here, by the member list
+// the connection holds.
+func TestRecipientNoteSaysWhoIsOnline(t *testing.T) {
+	if recipientNote(&hubconn.Conn{}, "") != "" {
+		t.Fatal("a broadcast names no recipient")
+	}
+	if n := recipientNote(&hubconn.Conn{}, "550e8400-e29b-41d4-a716-446655440077"); !strings.Contains(n, "NOT online") {
+		t.Fatalf("absent peer: %q", n)
+	}
+}

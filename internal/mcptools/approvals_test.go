@@ -245,6 +245,13 @@ func TestAForgedOrConflictingAnswerIsNeverTakenAsTheAnswer(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
+	// The last ack is written before its notice is handed on, but the
+	// server reads it on its own goroutine: wait for it rather than race it.
+	waitUntil(t, "an ack for every answer", func() bool {
+		as.mu.Lock()
+		defer as.mu.Unlock()
+		return len(as.acks) >= 4
+	})
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	if len(as.acks) != 4 {

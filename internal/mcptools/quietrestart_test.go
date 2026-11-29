@@ -108,7 +108,7 @@ func testQuietRestart(t *testing.T, behindAfterRestart int, pushed bool, wants [
 
 	h := NewHub()
 	req := mcp.CallToolRequest{}
-	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t"}
+	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t", "presence": true}
 	if res, err := h.handleConnect(context.Background(), req); err != nil || res.IsError {
 		t.Fatalf("connect: %v %s", err, textOf(res))
 	}
@@ -289,7 +289,7 @@ func TestASecondRestartDoesNotRepeatTheFirstNotice(t *testing.T) {
 
 	h := NewHub()
 	req := mcp.CallToolRequest{}
-	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t"}
+	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t", "presence": true}
 	if res, err := h.handleConnect(context.Background(), req); err != nil || res.IsError {
 		t.Fatalf("connect: %v %s", err, textOf(res))
 	}

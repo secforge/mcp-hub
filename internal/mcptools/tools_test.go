@@ -1107,7 +1107,7 @@ func TestConnectResultSaysTheMembershipArrivesSeparately(t *testing.T) {
 
 	hubA := NewHub()
 	connReq := mcp.CallToolRequest{}
-	connReq.Params.Arguments = map[string]any{"as": testConn, "link": hubLink(url, sessionID)}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": hubLink(url, sessionID), "presence": true}
 	res, err := connectAs(t, ctx, hubA, connReq, "hubA")
 	if err != nil || res.IsError {
 		t.Fatalf("connect a failed: err=%v result=%+v", err, res)

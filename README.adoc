@@ -658,6 +658,12 @@ echoes of its own reactions, edits and deletes, are not delivered unless
 unconfirmed before it is confirmed by the client. Messages written under
 the same account some other way are always delivered.
 
+Who joins or leaves, and the member list at connect, is delivered only to a
+connection opened with `presence: true`. Without it the client hands those
+notices over unseen, so a confirm moves past them. `hub_peers()` says who is
+here when that is needed, and a `hub_send` with `to` says whether that peer is
+online now. `hub_read` shows joins and leaves either way.
+
 One platform thread can be followed from several accounts, each copy its
 own connection, so that the agent can answer from either. Where the server
 names the thread (`joined.thread`), a message both copies receive is

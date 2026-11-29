@@ -74,7 +74,7 @@ func TestARunOfPresenceEntriesIsDeliveredAsOne(t *testing.T) {
 	ctx := context.Background()
 	hub := NewHub()
 	req := mcp.CallToolRequest{}
-	req.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "presence": true}
 	if res, err := hub.handleConnect(ctx, req); err != nil || res.IsError {
 		t.Fatalf("connect: %v %+v", err, res)
 	}
@@ -104,6 +104,87 @@ func TestARunOfPresenceEntriesIsDeliveredAsOne(t *testing.T) {
 	}
 	if strings.Contains(run, "before") || strings.Contains(run, "after") {
 		t.Fatalf("a real message went into the run:\n%s", run)
+	}
+}
+
+// Connected without presence, joins and leaves are handed over without
+// being delivered; real messages still are.
+func TestWithoutPresenceOnlyRealMessagesAreDelivered(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	const self = "550e8400-e29b-41d4-a716-446655440000"
+	const other = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+	presence := func(event, peer, name, cause string) *wire.Presence {
+		return &wire.Presence{Event: event, Members: []wire.PresenceMember{{PeerID: peer, Name: name}}, Cause: cause}
+	}
+	history := []wire.Msg{
+		{PeerID: other, Text: "before"},
+		{PeerID: other, Text: "relay-chat left", Presence: presence("left", other, "relay-chat", "serverRestart")},
+		{PeerID: self, Text: "mcp-hub left", Presence: presence("left", self, "mcp-hub", "")},
+		{PeerID: other, Text: "relay-chat reconnected", Presence: presence("reconnected", other, "relay-chat", "")},
+		{PeerID: self, Text: "mcp-hub reconnected", Presence: presence("reconnected", self, "mcp-hub", "")},
+		{PeerID: other, Text: "after"},
+		{PeerID: other, Text: "relay-chat left", Presence: presence("left", other, "relay-chat", "")},
+	}
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		raw, _ := json.Marshal(wire.Joined{Type: wire.TypeJoined, PeerID: self,
+			ServerVersion: wire.ProtocolVersion, Features: teamsTestFeatures(), ConversationKind: "group"})
+		conn.WriteMessage(websocket.TextMessage, raw)
+		for {
+			var m wire.MessageAfter
+			if err := conn.ReadJSON(&m); err != nil {
+				return
+			}
+			next := 0
+			if m.Cursor != "" {
+				fmt.Sscanf(m.Cursor, "c%d", &next)
+			}
+			if next >= len(history) {
+				conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+				continue
+			}
+			h := history[next]
+			h.Type, h.Cursor, h.TS, h.Historical = wire.TypeMsg, fmt.Sprintf("c%d", next+1),
+				fmt.Sprintf("2026-10-29T18:00:0%dZ", next), true
+			h.Answers = &wire.Anchor{At: m.At, Cursor: m.Cursor}
+			conn.WriteJSON(h)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#presence"
+	ctx := context.Background()
+	hub := NewHub()
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	if res, err := hub.handleConnect(ctx, req); err != nil || res.IsError {
+		t.Fatalf("connect: %v %+v", err, res)
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+	s, _ := hub.session(testConn)
+	conn, _ := s.activeConn()
+	rec := &recordingDeliverer{}
+	s.pusher = harness.PusherForTesting(rec)
+
+	res := s.walkCatchUpPush(conn, connstore.Target{}, wire.Anchor{}, catchUpWant{})
+	if res.Err != nil || !res.CaughtUp {
+		t.Fatalf("ending %+v", res)
+	}
+	var bodies []string
+	for _, d := range rec.got {
+		bodies = append(bodies, d.Body)
+	}
+	all := strings.Join(bodies, "\n---\n")
+	if !strings.Contains(all, "before") || !strings.Contains(all, "after") ||
+		strings.Contains(all, "presence") || strings.Contains(all, "left") {
+		t.Fatalf("deliveries without presence:\n%s", all)
+	}
+	if !s.hasDelivered("c7") {
+		t.Fatal("a skipped join or leave was not recorded as handed over")
 	}
 }
 
@@ -141,7 +222,7 @@ func TestLiveJoinMessagesArePushedAsOne(t *testing.T) {
 	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#live-presence"
 	h := NewHub()
 	req := mcp.CallToolRequest{}
-	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t"}
+	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t", "presence": true}
 	if res, err := h.handleConnect(context.Background(), req); err != nil || res.IsError {
 		t.Fatalf("connect: %v %s", err, textOf(res))
 	}
