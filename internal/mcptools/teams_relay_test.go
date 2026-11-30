@@ -5708,3 +5708,76 @@ func TestEarlierHistoryWithoutAPositionIsRecordedAsAGap(t *testing.T) {
 		t.Fatalf("gap: %v %s", err, textOf(res))
 	}
 }
+
+// A conversation where nothing ever carries a cursor to confirm — a quiet
+// read-only one — has no position on any reconnect. Its earlier history
+// is recorded as a gap once: after a discard, or after a walk that
+// reached the end, a reconnect records nothing before what the record
+// already covers.
+func TestEarlierHistoryIsRecordedOnceAcrossReconnects(t *testing.T) {
+	for _, discard := range []bool{true, false} {
+		t.Run(fmt.Sprintf("discard=%t", discard), func(t *testing.T) {
+			t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+			upgrader := websocket.Upgrader{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
+					ServerVersion: wire.ProtocolVersion})
+				for {
+					var m wire.MessageAfter
+					if err := conn.ReadJSON(&m); err != nil {
+						return
+					}
+					conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#the-link-secret"
+			ctx := context.Background()
+			hub := NewHub()
+			connect := func() {
+				connReq := mcp.CallToolRequest{}
+				connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+				if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+					t.Fatalf("connect: %v %s", err, textOf(res))
+				}
+			}
+			connect()
+			res, err := hub.handleCatchUp(ctx, connReqFor(testConn))
+			if err != nil || res.IsError || !strings.Contains(textOf(res), "recorded as a gap") {
+				t.Fatalf("first seek: %v %s", err, textOf(res))
+			}
+			if discard {
+				req := mcp.CallToolRequest{}
+				req.Params.Arguments = map[string]any{"connection": testConn, "discardGap": true}
+				if res, err := hub.handleCatchUp(ctx, req); err != nil || res.IsError {
+					t.Fatalf("discard: %v %s", err, textOf(res))
+				}
+			}
+			hub.handleDisconnect(ctx, connReqFor(testConn))
+			connect()
+			defer hub.handleDisconnect(ctx, connReqFor(testConn))
+			res, err = hub.handleCatchUp(ctx, connReqFor(testConn))
+			text := textOf(res)
+			if err != nil || res.IsError || strings.Contains(text, "recorded as a gap") ||
+				!strings.Contains(text, "no gap is recorded") {
+				t.Fatalf("second seek recorded the history again: %v %s", err, text)
+			}
+			want := 1
+			if discard {
+				want = 0
+			}
+			s, _ := hub.session(testConn)
+			s.mu.Lock()
+			id := s.catchUpID
+			s.mu.Unlock()
+			if gaps := getCatchUpGaps(id); len(gaps) != want {
+				t.Fatalf("gaps on record: %d, want %d: %+v", len(gaps), want, gaps)
+			}
+		})
+	}
+}

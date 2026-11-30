@@ -5,6 +5,7 @@ import (
 
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/secforge/mcp-hub/internal/connstore"
 	"github.com/secforge/mcp-hub/internal/hubconn"
@@ -98,8 +99,8 @@ type catchUpResult struct {
 	// PresenceSkipped counts joins, leaves and member lists left out
 	// because the reader did not ask for them.
 	PresenceSkipped int
-	Bytes      int
-	CaughtUp   bool
+	Bytes           int
+	CaughtUp        bool
 	// OlderBefore and OlderIsGap are want's, for the closing message.
 	OlderBefore string
 	OlderIsGap  bool
@@ -259,6 +260,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 		if count >= maxMessages || bytes >= maxBytes {
 			break
 		}
+		askedAt := time.Now()
 		ev, ok, err := conn.RequestMessageAfterAwaiting(anchor)
 		if err != nil {
 			res.Err = err
@@ -270,6 +272,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 		}
 		if ev.Kind == "noMoreMessages" {
 			res.CaughtUp = true
+			markReadThrough(id, askedAt)
 			break
 		}
 		// A REFUSAL, BEFORE THE CURSOR TEST. An error frame carries no

@@ -32,7 +32,7 @@ func decodeApproval(t wire.Type, raw []byte) (Event, bool) {
 		}
 		return Event{Kind: "approvalRequestAck", CorrelationID: a.ID, ActionOK: a.OK,
 			ActionOKStated: statesOK(raw),
-			Approval: &ApprovalFrame{RequestID: a.RequestID, State: a.State, OK: a.OK}}, true
+			Approval:       &ApprovalFrame{RequestID: a.RequestID, State: a.State, OK: a.OK}}, true
 	case wire.TypeApprovalWithdrawAck:
 		var a wire.ApprovalWithdrawAck
 		if json.Unmarshal(raw, &a) != nil {

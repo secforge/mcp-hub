@@ -154,13 +154,18 @@ type CatchUpState struct {
 	// Discarded holds ranges deliberately written off unread — see
 	// DiscardedGap. Append-only; retrieving a gap never adds to it.
 	Discarded []DiscardedGap `json:"discarded,omitempty"`
+	// ReadThrough is when a catch-up walk last reached the end of the
+	// conversation: nothing before it is unread here, whether or not a
+	// message ever carried a cursor to confirm.
+	ReadThrough string `json:"readThrough,omitempty"`
 }
 
 // Empty reports whether cs carries no state worth persisting at all —
 // used to decide whether an Entry is worth keeping once its last
 // non-catch-up-identifying field is cleared.
 func (cs CatchUpState) empty() bool {
-	return cs.Cursor == "" && len(cs.Gaps) == 0 && len(cs.Ahead) == 0 && len(cs.Discarded) == 0
+	return cs.Cursor == "" && len(cs.Gaps) == 0 && len(cs.Ahead) == 0 && len(cs.Discarded) == 0 &&
+		cs.ReadThrough == ""
 }
 
 // Entry is what's remembered about one connection: the identity to

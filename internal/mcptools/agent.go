@@ -38,11 +38,11 @@ type agentSession struct {
 	// presence is hub_connect's choice of join and leave notices, for
 	// every conversation it carries.
 	presence bool
-	name      string
-	link      string
-	display   string
-	target    connstore.Target
-	pusher    *harness.Pusher
+	name     string
+	link     string
+	display  string
+	target   connstore.Target
+	pusher   *harness.Pusher
 
 	// opMu serializes everything that opens or ends conversations: agent
 	// events, a reconnect reopening everything, a disconnect. Two of them

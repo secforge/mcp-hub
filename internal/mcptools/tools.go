@@ -5702,9 +5702,12 @@ const historyStart = "2000-01-01T00:00:00Z"
 
 // recordEarlierHistory records what lies before a seek that had no
 // position to start from as a gap — from where this connection's
-// visible history starts, else from the beginning — so that
-// hub_catch_up(gap: true) reaches it. It returns the note saying so.
-func (s *session) recordEarlierHistory(conn *hubconn.Conn, seekAt string) string {
+// visible history starts, else from the beginning, but never from before
+// what this record already covers (see coveredUntil) — so that
+// hub_catch_up(gap: true) reaches it. It returns the note saying so, and
+// whether a gap was recorded: none is when the record covers everything
+// up to the seek.
+func (s *session) recordEarlierHistory(conn *hubconn.Conn, seekAt string) (string, bool) {
 	from := historyStart
 	switch {
 	case conn.BehindSince() != "":
@@ -5717,10 +5720,62 @@ func (s *session) recordEarlierHistory(conn *hubconn.Conn, seekAt string) string
 	s.seekedSinceConnect = true
 	s.knownContiguous = false
 	s.mu.Unlock()
+	if covered := coveredUntil(id); covered != "" && !pastGapEnd(from, covered) {
+		if pastGapEnd(covered, seekAt) {
+			return fmt.Sprintf("Everything before %s was already read here, retrieved or written off "+
+				"(up to %s), so nothing before it is unread and no gap is recorded.", seekAt, covered), false
+		}
+		from = covered
+	}
 	setCatchUpGapFromAt(id, from, seekAt)
+	if from != historyStart {
+		return fmt.Sprintf("What lies between %s and %s has never been read here: it is recorded "+
+			"as a gap, and hub_catch_up(gap: true) retrieves it (hub_catch_up(discardGap: true) "+
+			"writes it off if it does not matter).", from, seekAt), true
+	}
 	return fmt.Sprintf("Everything before %s is this conversation's earlier history, which this "+
 		"connection has never read: it is recorded as a gap, and hub_catch_up(gap: true) "+
-		"retrieves it (hub_catch_up(discardGap: true) writes it off if it does not matter).", seekAt)
+		"retrieves it (hub_catch_up(discardGap: true) writes it off if it does not matter).", seekAt), true
+}
+
+// coveredUntil is the latest time id's record accounts for: where a walk
+// last reached the end of the conversation, or where a recorded or
+// written-off range ends. "" when the record holds none of these.
+func coveredUntil(id connstore.Target) string {
+	cs, ok, err := connstore.GetCatchUp(id)
+	if err != nil || !ok {
+		return ""
+	}
+	latest := cs.ReadThrough
+	later := func(t string) {
+		if t != "" && (latest == "" || pastGapEnd(t, latest)) {
+			latest = t
+		}
+	}
+	for _, g := range cs.Gaps {
+		later(g.To)
+	}
+	for _, d := range cs.Discarded {
+		later(d.To)
+	}
+	return latest
+}
+
+// markReadThrough records that a walk on id reached the end of the
+// conversation at at: whatever a later seek without a position skips
+// starts no earlier than this.
+func markReadThrough(id connstore.Target, at time.Time) {
+	if id.Link == "" {
+		return
+	}
+	stamp := at.UTC().Format(time.RFC3339Nano)
+	if err := connstore.UpdateCatchUp(id, func(cs *connstore.CatchUpState) {
+		if cs.ReadThrough == "" || pastGapEnd(stamp, cs.ReadThrough) {
+			cs.ReadThrough = stamp
+		}
+	}); err != nil {
+		noteCatchUpWriteFailure(err)
+	}
 }
 
 // handleCatchUp implements the bound=1 "read the next message" pull
@@ -5975,8 +6030,11 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		// never the whole history, most of which this peer has read.
 		var older string
 		if conn.BehindSince() != "" {
-			older = s.recordEarlierHistory(conn, seekAt)
-			olderBefore, olderGap = seekAt, true
+			var recorded bool
+			older, recorded = s.recordEarlierHistory(conn, seekAt)
+			if recorded {
+				olderBefore, olderGap = seekAt, true
+			}
 		} else {
 			olderBefore = seekAt
 			older = fmt.Sprintf("The server counts %d unread but not from where, so nothing before "+
@@ -6002,12 +6060,15 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		branch = "seek (the server holds no read position for this peer)"
 		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
 		anchor = wire.Anchor{At: seekAt}
-		olderBefore, olderGap = seekAt, true
+		older, recorded := s.recordEarlierHistory(conn, seekAt)
+		if recorded {
+			olderBefore, olderGap = seekAt, true
+		}
 		seekNote = "The server stated no backlog for this session — which means it holds no read " +
 			"position for this peer, NOT that you are caught up. The two are different answers " +
 			"and only a confirm turns the first into the second. Seeking to recent context; " +
 			"confirm what you read (hub_confirm) so the next reconnect can be answered " +
-			"precisely. " + s.recordEarlierHistory(conn, seekAt) + "\n\n"
+			"precisely. " + older + "\n\n"
 	default:
 		branch = "nothing to do"
 		s.mu.Lock()
@@ -6099,6 +6160,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	}
 
 	for skipped := 0; skipped < catchUpDedupSkipLimit; skipped++ {
+		reachedAt := time.Now()
 		ev, ok, err := conn.RequestMessageAfterAwaiting(anchor)
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("catch-up request failed: %v", err)), nil
@@ -6123,6 +6185,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			s.mu.Lock()
 			s.knownContiguous = true
 			s.mu.Unlock()
+			markReadThrough(catchUpIDNow, reachedAt)
 			return mcp.NewToolResultText(seekNote +
 				"[hub: caught up — no more messages after your last known position]" + gapNote), nil
 		case "error":
