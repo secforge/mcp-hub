@@ -186,6 +186,14 @@ func TestWithoutPresenceOnlyRealMessagesAreDelivered(t *testing.T) {
 	if !s.hasDelivered("c7") {
 		t.Fatal("a skipped join or leave was not recorded as handed over")
 	}
+	// Confirming the last real message carries the skipped entries after
+	// it along: nothing is left to confirm that the reader never saw.
+	confirm := mcp.CallToolRequest{}
+	confirm.Params.Arguments = map[string]any{"connection": testConn, "cursor": "c6"}
+	if r, err := hub.handleConfirmReceived(ctx, confirm); err != nil || r.IsError {
+		t.Fatalf("confirm: %v %s", err, textOf(r))
+	}
+	waitUntil(t, "the skipped entry settled", func() bool { return conn.ConfirmedCursor() == "c7" })
 }
 
 // A link's live "joined the channel" messages are merged into one push,

@@ -3506,7 +3506,14 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 func (s *session) behindNote(conn *hubconn.Conn) string {
 	note := ""
 	if conn.Behind() > 0 {
-		if conn.Behind() > catchUpSeekThreshold && conn.BehindSince() != "" {
+		// The server counts joins and leaves too; a reader who did not ask
+		// for them must not read the count as that many messages to come.
+		counted := ""
+		if !s.wantsPresence() {
+			counted = " (counting joins and leaves, which are not delivered here, so the catch-up " +
+				"may hand over fewer or none)"
+		}
+		if conn.Behind() > s.seekThreshold() && conn.BehindSince() != "" {
 			note += fmt.Sprintf("\nYou were away: %d messages arrived since %s, more than this "+
 				"client walks one at a time — call hub_catch_up (if this server supports "+
 				"messageAfter) and it will seek to recent context rather than read the whole "+
@@ -3518,6 +3525,7 @@ func (s *session) behindNote(conn *hubconn.Conn) string {
 				"hub_catch_up (if this server supports messageAfter) to read them one at a time.",
 				conn.Behind(), conn.BehindSince())
 		}
+		note = strings.Replace(note, " arrived since ", counted+" arrived since ", 1)
 	}
 	s.mu.Lock()
 	id := s.catchUpID
@@ -5670,7 +5678,15 @@ func (h *Hub) handlePeers(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 // Tunable for round-trip cost/context, unlike catch-up's own per-call
 // bound (always exactly one message — see handleCatchUp), which is
 // correctness-critical and not meant to be adjusted the same way.
-const catchUpSeekThreshold = 20
+const catchUpSeekThreshold = 200
+
+// seekThreshold is the backlog above which a catch-up seeks. The server's
+// count includes joins and leaves, and after a restart most of a backlog
+// is them; walking past them costs round trips, not the reader's context,
+// while a seek leaves a gap behind that looks like missed messages.
+func (s *session) seekThreshold() int {
+	return catchUpSeekThreshold
+}
 
 // catchUpSeekWindow is how far back from "now" a seek lands when the
 // threshold is exceeded (or when there's no known position to walk from
@@ -5892,7 +5908,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// BehindSince is needed to anchor the record here — the stored cursor
 	// IS the start of what gets skipped, and it is a position this client
 	// genuinely reached.
-	case !alreadySeeked && measuredBehind > catchUpSeekThreshold:
+	case !alreadySeeked && measuredBehind > s.seekThreshold():
 		branch = "seek (measured from this client's own stored position)"
 		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
 		anchor = wire.Anchor{At: seekAt}
@@ -5925,7 +5941,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// this peer, which can sit far behind what this client confirmed; a
 	// measurement from the stored cursor, when there is one, is the
 	// answer, and a short one is walked.
-	case !alreadySeeked && !measured && conn.Behind() > catchUpSeekThreshold && conn.BehindSince() != "":
+	case !alreadySeeked && !measured && conn.Behind() > s.seekThreshold() && conn.BehindSince() != "":
 		branch = "seek (the server reported the backlog)"
 		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
 		anchor = wire.Anchor{At: seekAt}
@@ -6077,8 +6093,9 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			seekNote +
 			"catching up — the messages are being DELIVERED to you one at a time, as live traffic " +
 			"is, rather than returned here. A closing message says when it is done and whether " +
-			"anything remains. Do not call hub_catch_up again until you see it: a second run " +
-			"would walk the same position twice." + queuedBehind), nil
+			"anything remains. Read all of it before acting on any of it: a later message may " +
+			"correct, cancel or already answer an earlier one. Do not call hub_catch_up again " +
+			"until you see it: a second run would walk the same position twice." + queuedBehind), nil
 	}
 
 	for skipped := 0; skipped < catchUpDedupSkipLimit; skipped++ {
@@ -6325,8 +6342,33 @@ walk:
 		}
 	}
 
+	// Joins and leaves the reader did not ask for are retrieved, so the
+	// gap closes, but not shown.
+	leftOut := ""
+	if !s.wantsPresence() {
+		kept := events[:0]
+		dropped := 0
+		for _, ev := range events {
+			if isPresenceNotice(ev) {
+				s.noteDelivered(ev.Cursor)
+				dropped++
+				continue
+			}
+			kept = append(kept, ev)
+		}
+		events = kept
+		if dropped > 0 {
+			leftOut = fmt.Sprintf("; %d join/leave entr(ies) in it left out, as not asked for", dropped)
+		}
+	}
+
 	if len(events) == 0 {
 		switch {
+		case finished && leftOut != "":
+			return mcp.NewToolResultText(fmt.Sprintf(
+				"[hub: gap range fully retrieved — nothing to read between %s and %s%s%s]",
+				gap.From(), gap.To, leftOut, rest,
+			)), nil
 		case finished:
 			return mcp.NewToolResultText(fmt.Sprintf(
 				"[hub: gap range fully retrieved — nothing more between %s and %s%s]",
@@ -6347,8 +6389,8 @@ walk:
 	switch {
 	case finished:
 		trailer = fmt.Sprintf(
-			"[hub: gap range fully retrieved — that was the last message between %s and %s%s]",
-			gap.From(), gap.To, rest)
+			"[hub: gap range fully retrieved — that was the last message between %s and %s%s%s]",
+			gap.From(), gap.To, leftOut, rest)
 	case finishedAllSeen:
 		trailer = fmt.Sprintf(
 			"[hub: gap range fully retrieved (the remainder was already shown to you earlier) — "+

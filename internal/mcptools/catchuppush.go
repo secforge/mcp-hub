@@ -95,6 +95,9 @@ type catchUpResult struct {
 	Repeated int
 	// OwnSkipped counts echoes of this connection\'s own sends left out.
 	OwnSkipped int
+	// PresenceSkipped counts joins, leaves and member lists left out
+	// because the reader did not ask for them.
+	PresenceSkipped int
 	Bytes      int
 	CaughtUp   bool
 	// OlderBefore and OlderIsGap are want's, for the closing message.
@@ -232,6 +235,11 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 		if len(run) == 1 {
 			heldText = s.alsoOn(conn, run[0]) + heldText
 		}
+		if res.Deliveries == 0 {
+			// Said on the first delivery, because a catch-up started by a
+			// reconnect has no tool result the reader saw.
+			heldText = catchUpUnderway(s.name) + heldText
+		}
 		if err := s.pushCatchUpMessage(conn, id, run, heldText, more); err != nil {
 			if res.Err == nil {
 				res.Err = err
@@ -298,6 +306,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 			}
 			s.skipEcho(ev)
 			s.restartAdd("", ev.Cursor)
+			res.PresenceSkipped++
 			anchor = wire.Anchor{Cursor: ev.Cursor}
 			continue
 		}
@@ -439,13 +448,23 @@ func (s *session) pushCatchUpSummary(res catchUpResult) {
 		text = fmt.Sprintf("[hub: catch-up on %s STOPPED after %d message(s) — %v. Nothing is lost: the "+
 			"position only advanced for what was delivered, so calling hub_catch_up again resumes "+
 			"exactly where this stopped]", s.name, res.Delivered, res.Err)
+	case res.CaughtUp && res.Delivered == 0 && res.PresenceSkipped+res.OwnSkipped > 0:
+		// Nothing was handed to the reader, so there is nothing for it to
+		// confirm: what was skipped is settled by the client itself.
+		text = fmt.Sprintf("[hub: caught up on %s — nothing to read: %d join/leave entr(ies) and %d "+
+			"echo(es) of your own sends were left out as not asked for, and are marked read. "+
+			"Nothing to confirm%s]", s.name, res.PresenceSkipped, res.OwnSkipped,
+			olderUnread(res.OlderBefore, res.OlderIsGap))
 	case res.CaughtUp:
 		text = fmt.Sprintf("[hub: caught up on %s — %d message(s) delivered, nothing further on the "+
-			"server. Confirm the last one you have COMPLETE with hub_confirm, or piggyback it on "+
-			"your next send; until you do, a reconnect re-walks them%s]", s.name, res.Delivered,
+			"server: the catch-up is COMPLETE, so decide on all of it together now. Confirm the "+
+			"last one you have COMPLETE with hub_confirm, or piggyback it on your next send; "+
+			"until you do, a reconnect re-walks them%s]", s.name, res.Delivered,
 			olderUnread(res.OlderBefore, res.OlderIsGap))
 	default:
-		text = fmt.Sprintf("[hub: catch-up on %s PAUSED after %d message(s), %d KB — %s. More remains. "+
+		text = fmt.Sprintf("[hub: catch-up on %s PAUSED after %d message(s), %d KB — %s. More remains, "+
+			"and it may correct, cancel or answer what you have read so far: do not act on any of "+
+			"it yet. "+
 			"Call hub_catch_up again for the next batch; confirm what you have read first so the "+
 			"next run starts from there rather than re-walking]",
 			s.name, res.Delivered, res.Bytes/1024, res.StoppedBy)
@@ -470,4 +489,12 @@ func olderUnread(before string, gap bool) string {
 	}
 	return fmt.Sprintf(". \"Nothing further\" means after %s only: what came before it was not "+
 		"walked here — hub_read(before: %q, limit: …) reads it", before, before)
+}
+
+// catchUpUnderway heads the first message a catch-up delivers: what
+// follows is history, and none of it is final until the run ends.
+func catchUpUnderway(connection string) string {
+	return fmt.Sprintf("[hub: catch-up on %s in progress — what follows is HISTORY, oldest first. "+
+		"Read all of it before acting on any of it: a later message may correct, cancel or already "+
+		"answer an earlier one. A closing line says when it is complete]\n", connection)
 }
