@@ -309,3 +309,116 @@ func TestASecondRestartDoesNotRepeatTheFirstNotice(t *testing.T) {
 		t.Fatalf("the second notice does not say nothing new arrived:\n%s", note)
 	}
 }
+
+// A reconnect that brought only joins and leaves the reader did not ask
+// for: the client confirms their position itself, and the notice asks the
+// reader to confirm nothing.
+func TestARestartWithOnlyUnwantedJoinsAndLeavesAsksNoConfirm(t *testing.T) {
+	_ = newHarnessInbox(t)
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	prevQuiet := restartQuiet
+	restartQuiet = 300 * time.Millisecond
+	defer func() { restartQuiet = prevQuiet }()
+
+	const self = "550e8400-e29b-41d4-a716-446655440000"
+	const other = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+	history := []wire.Msg{
+		{PeerID: other, Text: "other left", Presence: &wire.Presence{Event: "left", Members: []wire.PresenceMember{{PeerID: other, Name: "other"}}, Cause: "serverRestart"}},
+		{PeerID: other, Text: "other reconnected", Presence: &wire.Presence{Event: "reconnected", Members: []wire.PresenceMember{{PeerID: other, Name: "other"}}}},
+	}
+	cursors := []string{"p1", "p2"}
+	var mu sync.Mutex
+	joins := 0
+	acked := map[string]bool{}
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		mu.Lock()
+		joins++
+		n := joins
+		mu.Unlock()
+		behind := 0
+		if n > 1 {
+			behind = len(history)
+		}
+		raw, _ := json.Marshal(wire.Joined{Type: wire.TypeJoined, PeerID: self, ServerVersion: wire.ProtocolVersion,
+			Features: teamsTestFeatures(), Behind: &behind})
+		conn.WriteMessage(websocket.TextMessage, raw)
+		var writing sync.Mutex
+		if n == 1 {
+			time.Sleep(400 * time.Millisecond)
+			writing.Lock()
+			conn.WriteJSON(wire.ServerStopping{Type: wire.TypeServerStopping, ReconnectAfter: 1})
+			conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "restarting"))
+			writing.Unlock()
+			time.Sleep(30 * time.Millisecond)
+			return
+		}
+		for {
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var m wire.MessageAfter
+			if json.Unmarshal(data, &m) != nil {
+				continue
+			}
+			if m.Type == wire.TypeAck {
+				var a wire.Ack
+				json.Unmarshal(data, &a)
+				mu.Lock()
+				acked[a.AckCursor] = true
+				mu.Unlock()
+				ok := true
+				writing.Lock()
+				conn.WriteJSON(wire.Ack{Type: wire.TypeAck, ID: a.ID, AckCursor: a.AckCursor, OK: &ok})
+				writing.Unlock()
+				continue
+			}
+			if m.Type != wire.TypeMessageAfter {
+				continue
+			}
+			next := 0
+			for i, c := range cursors {
+				if m.Cursor == c {
+					next = i + 1
+				}
+			}
+			writing.Lock()
+			if next >= len(history) {
+				conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+			} else {
+				h := history[next]
+				h.Type, h.Cursor, h.TS, h.Historical = wire.TypeMsg, cursors[next], "2026-10-30T12:00:00Z", true
+				h.Answers = &wire.Anchor{At: m.At, Cursor: m.Cursor}
+				conn.WriteJSON(h)
+			}
+			writing.Unlock()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#quiet3"
+
+	h := NewHub()
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"as": testConn, "link": link, "name": "t"}
+	if res, err := h.handleConnect(context.Background(), req); err != nil || res.IsError {
+		t.Fatalf("connect: %v %s", err, textOf(res))
+	}
+	defer h.handleDisconnect(context.Background(), connReqFor(testConn))
+
+	var note string
+	waitUntil(t, "the notice about the restart and the client's own confirm", func() bool {
+		note += h.takeAutoReconnectNote()
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(note, "Reconnected after the server") && acked["p2"]
+	})
+	if strings.Contains(note, "These end at cursor") || strings.Contains(note, "hub_confirm") {
+		t.Fatalf("the notice asks the reader to confirm unwanted joins and leaves:\n%s", note)
+	}
+}

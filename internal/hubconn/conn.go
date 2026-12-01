@@ -220,6 +220,9 @@ type Event struct {
 	UnconfirmedCount int
 	UnconfirmedSince time.Time
 	Behind           *int
+	// BehindMessages is how many of Behind are messages, where the
+	// server tells them apart.
+	BehindMessages *int
 	// ReplyTo/ReplyPreview carry a "msg"/"messageEdited"'s reply
 	// reference, if any — see wire.Msg.ReplyTo/ReplyPreview. Empty (not a
 	// distinguishable "absent" vs. "empty string") when this message
@@ -377,8 +380,14 @@ type Conn struct {
 	// behind is nil when the server did not state it — a server with no
 	// such concept, or a connection with no prior position. Distinct from
 	// a stated 0, which asserts "you are caught up" as a fact.
-	behind      *int
-	behindSince string
+	behind *int
+	// behindMessages is how many of behind are messages, nil when the
+	// server did not say.
+	behindMessages *int
+	// measuredMessages is how many messages the last accepted confirm's
+	// reply counted after it, nil when it did not say.
+	measuredMessages *int
+	behindSince      string
 	// features/featuresDeclared hold wire.Joined.Features, if the server
 	// sent one at all — see that field's doc comment. featuresDeclared
 	// distinguishes "no Features field sent" (pre-v3, nothing known)
@@ -1308,6 +1317,7 @@ func startConn(ws transport, raw []byte, snapPongWait, snapWriteWait, snapConfir
 		topic:                   joined.Topic,
 		thread:                  joined.Thread,
 		behind:                  joined.Behind,
+		behindMessages:          joined.BehindMessages,
 		behindSince:             joined.BehindSince,
 		pinnedAtConnect:         pinnedOrNil(joined.Pinned),
 		clientRelease:           joined.ClientRelease,
@@ -1610,6 +1620,26 @@ func (c *Conn) Behind() int {
 		return 0
 	}
 	return *c.behind
+}
+
+// BehindMessages reports how many of Behind's entries are messages rather
+// than notices such as joins and leaves, and whether the server said.
+func (c *Conn) BehindMessages() (int, bool) {
+	if c.behind == nil || c.behindMessages == nil {
+		return 0, false
+	}
+	return *c.behindMessages, true
+}
+
+// MeasuredMessages reports how many messages the last accepted
+// ConfirmReceived's reply counted after its position, and whether it said.
+func (c *Conn) MeasuredMessages() (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.measuredMessages == nil {
+		return 0, false
+	}
+	return *c.measuredMessages, true
 }
 
 // BehindStated reports whether the server answered the question at all.
@@ -2415,6 +2445,10 @@ func (c *Conn) ConfirmReceived(cursor string) (*int, error) {
 		}
 		c.mu.Lock()
 		c.lastConfirmed = cursor
+		c.measuredMessages = nil
+		if ev.Behind != nil {
+			c.measuredMessages = ev.BehindMessages
+		}
 		c.mu.Unlock()
 		return ev.Behind, nil
 	case <-c.gone:
@@ -3108,7 +3142,8 @@ func decodeEvent(raw []byte) (Event, bool) {
 		// absent means it said nothing, and false is a refusal rather
 		// than a default.
 		return Event{Kind: "ack", Cursor: a.AckCursor, ActionOK: a.OK != nil && *a.OK,
-			Behind: a.Behind, ActionOKStated: a.OK != nil, CorrelationID: a.ID}, true
+			Behind: a.Behind, BehindMessages: a.BehindMessages, ActionOKStated: a.OK != nil,
+			CorrelationID: a.ID}, true
 	case wire.TypeAttachmentData:
 		var a wire.AttachmentData
 		if err := json.Unmarshal(raw, &a); err != nil {

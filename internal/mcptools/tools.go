@@ -3509,23 +3509,30 @@ func (s *session) behindNote(conn *hubconn.Conn) string {
 		// The server counts joins and leaves too; a reader who did not ask
 		// for them must not read the count as that many messages to come.
 		counted := ""
-		if !s.wantsPresence() {
+		what := fmt.Sprintf("%d message(s)", conn.Behind())
+		if msgs, ok := conn.BehindMessages(); ok {
+			what = fmt.Sprintf("%d message(s) and %d notification(s) such as joins and leaves",
+				msgs, conn.Behind()-msgs)
+			if !s.wantsPresence() {
+				counted = " (the notifications are not delivered here)"
+			}
+		} else if !s.wantsPresence() {
 			counted = " (counting joins and leaves, which are not delivered here, so the catch-up " +
 				"may hand over fewer or none)"
 		}
-		if conn.Behind() > s.seekThreshold() && conn.BehindSince() != "" {
-			note += fmt.Sprintf("\nYou were away: %d messages arrived since %s, more than this "+
+		msgs, msgsOK := conn.BehindMessages()
+		if s.walkCount(conn.Behind(), msgs, msgsOK) > s.seekThreshold() && conn.BehindSince() != "" {
+			note += fmt.Sprintf("\nYou were away: %s%s arrived since %s, more than this "+
 				"client walks one at a time — call hub_catch_up (if this server supports "+
 				"messageAfter) and it will seek to recent context rather than read the whole "+
 				"backlog. What it skips is recorded and retrievable with "+
 				"hub_catch_up(gap: true); it is not dropped.",
-				conn.Behind(), conn.BehindSince())
+				what, counted, conn.BehindSince())
 		} else {
-			note += fmt.Sprintf("\nYou were away: %d message(s) arrived since %s — call "+
+			note += fmt.Sprintf("\nYou were away: %s%s arrived since %s — call "+
 				"hub_catch_up (if this server supports messageAfter) to read them one at a time.",
-				conn.Behind(), conn.BehindSince())
+				what, counted, conn.BehindSince())
 		}
-		note = strings.Replace(note, " arrived since ", counted+" arrived since ", 1)
 	}
 	s.mu.Lock()
 	id := s.catchUpID
@@ -5761,6 +5768,47 @@ func coveredUntil(id connstore.Target) string {
 	return latest
 }
 
+// walkNoticesMax is the most entries a catch-up walks through to reach a
+// handful of messages among notices it does not deliver: each entry is a
+// server round trip, delivered or not.
+const walkNoticesMax = 2000
+
+// walkCount is what a catch-up weighs against the seek threshold: the
+// messages alone when the server counted them apart and joins and leaves
+// are not delivered here — walking past those costs round trips but no
+// reader's attention — else every entry. Only where the backlog is pushed:
+// a walk returned one entry per call costs the reader a call for each.
+func (s *session) walkCount(total, msgs int, msgsOK bool) int {
+	if msgsOK && pushOnly() && !s.wantsPresence() && total <= walkNoticesMax {
+		return msgs
+	}
+	return total
+}
+
+// resumeFromRecordWithin is how far back the record of a conversation
+// without a read position may reach for a catch-up to resume from it
+// instead of seeking: the walk then covers everything since, so nothing
+// is skipped and no gap is recorded.
+const resumeFromRecordWithin = time.Hour
+
+// positionlessSeekAt is where a catch-up with no stored position starts:
+// where this record last accounts for the conversation (coveredUntil),
+// when that is recent enough to walk from, else recent context.
+func (s *session) positionlessSeekAt() string {
+	now := time.Now().UTC()
+	seekAt := now.Add(-catchUpSeekWindow)
+	s.mu.Lock()
+	id := s.catchUpID
+	s.mu.Unlock()
+	if covered := coveredUntil(id); covered != "" {
+		if t, err := time.Parse(time.RFC3339Nano, covered); err == nil &&
+			t.Before(seekAt) && now.Sub(t) <= resumeFromRecordWithin {
+			return t.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	return seekAt.Format(time.RFC3339)
+}
+
 // markReadThrough records that a walk on id reached the end of the
 // conversation at at: whatever a later seek without a position skips
 // starts no earlier than this.
@@ -5811,6 +5859,10 @@ func markReadThrough(id connstore.Target, at time.Time) {
 // heavy hub_receive/hub_wait user) can't turn one hub_catch_up call into
 // an unbounded number of server round trips.
 const catchUpDedupSkipLimit = 20
+
+// gapPresenceSkipLimit bounds how many joins and leaves one gap call walks
+// past without showing them: each is a server round trip.
+const gapPresenceSkipLimit = 500
 
 func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	s, conn, bad := h.forRequest(req)
@@ -5921,6 +5973,11 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			measuredBehind, measured = *behind, true
 		}
 	}
+	measuredMsgs, measuredMsgsOK := 0, false
+	if measured {
+		measuredMsgs, measuredMsgsOK = conn.MeasuredMessages()
+	}
+	joinedMsgs, joinedMsgsOK := conn.BehindMessages()
 
 	// decisionNote states, in the RESULT rather than only in a log, which
 	// position this call started from and what it decided to do about it.
@@ -5963,7 +6020,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// BehindSince is needed to anchor the record here — the stored cursor
 	// IS the start of what gets skipped, and it is a position this client
 	// genuinely reached.
-	case !alreadySeeked && measuredBehind > s.seekThreshold():
+	case !alreadySeeked && s.walkCount(measuredBehind, measuredMsgs, measuredMsgsOK) > s.seekThreshold():
 		branch = "seek (measured from this client's own stored position)"
 		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
 		anchor = wire.Anchor{At: seekAt}
@@ -5996,7 +6053,8 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// this peer, which can sit far behind what this client confirmed; a
 	// measurement from the stored cursor, when there is one, is the
 	// answer, and a short one is walked.
-	case !alreadySeeked && !measured && conn.Behind() > s.seekThreshold() && conn.BehindSince() != "":
+	case !alreadySeeked && !measured && s.walkCount(conn.Behind(), joinedMsgs, joinedMsgsOK) > s.seekThreshold() &&
+		conn.BehindSince() != "":
 		branch = "seek (the server reported the backlog)"
 		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
 		anchor = wire.Anchor{At: seekAt}
@@ -6022,7 +6080,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		anchor = wire.Anchor{Cursor: cursor}
 	case conn.Behind() > 0:
 		branch = "seek (no stored position)"
-		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
+		seekAt := s.positionlessSeekAt()
 		anchor = wire.Anchor{At: seekAt}
 		// The server holds a position here (it counts what is behind it),
 		// so only what lies after that position is unread: recorded from
@@ -6058,7 +6116,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		// shape is always the same — a benign absence rendered as a
 		// confident negative.
 		branch = "seek (the server holds no read position for this peer)"
-		seekAt := time.Now().UTC().Add(-catchUpSeekWindow).Format(time.RFC3339)
+		seekAt := s.positionlessSeekAt()
 		anchor = wire.Anchor{At: seekAt}
 		older, recorded := s.recordEarlierHistory(conn, seekAt)
 		if recorded {
@@ -6133,6 +6191,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 					KB:          req.GetInt("maxKB", 0),
 					OlderBefore: olderBefore,
 					OlderIsGap:  olderGap,
+					Auto:        ctx.Value(autoCatchUpKey{}) != nil,
 				})
 			}()
 		default:
@@ -6147,6 +6206,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 					KB:          req.GetInt("maxKB", 0),
 					OlderBefore: olderBefore,
 					OlderIsGap:  olderGap,
+					Auto:        ctx.Value(autoCatchUpKey{}) != nil,
 				})
 			}()
 		}
@@ -6293,6 +6353,12 @@ func (s *session) handleCatchUpGap(conn *hubconn.Conn, id connstore.Target, limi
 
 	var events []hubconn.Event
 	spent, skipped := 0, 0
+	// Joins and leaves the reader did not ask for are walked past, so the
+	// gap closes, but neither shown nor counted against limit: a range of
+	// nothing else would otherwise be retrieved limit entries at a time
+	// with nothing to show for each call.
+	wantPresence := s.wantsPresence()
+	dropped := 0
 	// Which of the walk's several endings happened, kept as facts rather
 	// than as text, because the same ending reads differently depending on
 	// whether anything was collected before it.
@@ -6372,6 +6438,17 @@ walk:
 				anchor = wire.Anchor{Cursor: ev.Cursor}
 				continue
 			}
+			if !wantPresence && isPresenceNotice(ev) && ev.Cursor != "" {
+				s.noteDelivered(ev.Cursor)
+				dropped++
+				gap.AnchorCursor = ev.Cursor
+				saveCatchUpGap(id, gap)
+				anchor = wire.Anchor{Cursor: ev.Cursor}
+				if dropped >= gapPresenceSkipLimit {
+					break walk
+				}
+				continue
+			}
 			events = append(events, ev)
 			lastSkipped = false
 			spent += len(ev.Text)
@@ -6405,24 +6482,9 @@ walk:
 		}
 	}
 
-	// Joins and leaves the reader did not ask for are retrieved, so the
-	// gap closes, but not shown.
 	leftOut := ""
-	if !s.wantsPresence() {
-		kept := events[:0]
-		dropped := 0
-		for _, ev := range events {
-			if isPresenceNotice(ev) {
-				s.noteDelivered(ev.Cursor)
-				dropped++
-				continue
-			}
-			kept = append(kept, ev)
-		}
-		events = kept
-		if dropped > 0 {
-			leftOut = fmt.Sprintf("; %d join/leave entr(ies) in it left out, as not asked for", dropped)
-		}
+	if dropped > 0 {
+		leftOut = fmt.Sprintf("; %d join/leave entr(ies) in it left out, as not asked for", dropped)
 	}
 
 	if len(events) == 0 {
@@ -6442,6 +6504,12 @@ walk:
 				"[hub: gap range fully retrieved (the remainder was already shown to you earlier) — "+
 					"nothing more between %s and %s%s]", gap.From(), gap.To, rest,
 			)), nil
+		}
+		if dropped > 0 {
+			return mcp.NewToolResultText(fmt.Sprintf(
+				"[hub: walked past %d join/leave entr(ies) and %d already-seen message(s) in the gap, "+
+					"nothing to read among them — call hub_catch_up(gap: true) again to continue]",
+				dropped, skipped)), nil
 		}
 		return mcp.NewToolResultText(fmt.Sprintf(
 			"[hub: skipped %d already-seen message(s) in the gap without finding a new one — call "+

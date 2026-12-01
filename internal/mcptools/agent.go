@@ -895,7 +895,7 @@ func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, ge
 		if cancelled {
 			return
 		}
-		done, err := ag.reconnectOnce(gen, interval)
+		done, err := ag.reconnectOnce(gen, interval, scheduled)
 		if done {
 			return
 		}
@@ -919,7 +919,9 @@ func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, ge
 
 // reconnectOnce dials the agent again and reopens its conversations. done
 // is true when nothing further should be tried: it worked, or it cannot.
-func (ag *agentSession) reconnectOnce(gen int, waited time.Duration) (done bool, err error) {
+// scheduled says the server announced a restart, which the notices name
+// as the cause.
+func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled bool) (done bool, err error) {
 	stored, _, err := connstore.Get(ag.target)
 	if err != nil {
 		ag.end(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: the connection "+
@@ -966,9 +968,13 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration) (done bool,
 		PeerID: a.AgentID(), Name: a.Name(), LocalName: ag.name, ReconnectSecret: stored.ReconnectSecret,
 		LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(), Agent: true,
 	})
-	text := fmt.Sprintf("Agent connection %q RECONNECTED AUTOMATICALLY after %s; %d conversation(s) "+
+	because := "after the connection dropped"
+	if scheduled {
+		because = "after the server's announced restart"
+	}
+	text := fmt.Sprintf("Agent connection %q RECONNECTED AUTOMATICALLY %s, away %s; %d conversation(s) "+
 		"are open again. Messages may have arrived meanwhile — call hub_catch_up for each "+
-		"conversation you are working in.", ag.name, waited.Round(time.Second), len(opened))
+		"conversation you are working in.", ag.name, because, waited.Round(time.Second), len(opened))
 	if unread := unreadNames(opened, 20); unread != "" {
 		text += " With unread messages: " + unread + "."
 	}
@@ -984,9 +990,9 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration) (done bool,
 				s.reconnectedQuietly(c, "")
 			}
 		}
-		quiet := fmt.Sprintf("Agent connection %q reconnected by itself after %s; %d conversation(s) "+
-			"are open again, and each caught up on what arrived meanwhile.", ag.name,
-			waited.Round(time.Second), len(opened))
+		quiet := fmt.Sprintf("Agent connection %q reconnected by itself %s, away %s; %d "+
+			"conversation(s) are open again, and each caught up on what arrived meanwhile.", ag.name,
+			because, waited.Round(time.Second), len(opened))
 		if len(failed) > 0 {
 			ag.alert(quiet + fmt.Sprintf(" %d could not be opened; hub_list_connections says why.", len(failed)))
 		} else {
@@ -1051,6 +1057,25 @@ func (ag *agentSession) end(why string) {
 	}
 }
 
+// unreadAtOpen says what was unread when conn opened: messages and
+// notifications apart where the server tells them apart, and without the
+// notifications where they are not delivered. "" when nothing is.
+func (s *session) unreadAtOpen(conn *hubconn.Conn) string {
+	if conn.Behind() <= 0 {
+		return ""
+	}
+	msgs, ok := conn.BehindMessages()
+	switch {
+	case !ok:
+		return fmt.Sprintf("%d", conn.Behind())
+	case s.wantsPresence():
+		return fmt.Sprintf("%d message(s), %d notification(s)", msgs, conn.Behind()-msgs)
+	case msgs == 0:
+		return ""
+	}
+	return fmt.Sprintf("%d message(s)", msgs)
+}
+
 // unreadNames lists up to limit of the sessions with unread messages at
 // connect, with their counts.
 func unreadNames(ss []*session, limit int) string {
@@ -1058,14 +1083,18 @@ func unreadNames(ss []*session, limit int) string {
 	more := 0
 	for _, s := range ss {
 		conn, _ := s.activeConn()
-		if conn == nil || conn.Behind() <= 0 {
+		if conn == nil {
+			continue
+		}
+		unread := s.unreadAtOpen(conn)
+		if unread == "" {
 			continue
 		}
 		if len(parts) == limit {
 			more++
 			continue
 		}
-		parts = append(parts, fmt.Sprintf("%s (%d)", s.name, conn.Behind()))
+		parts = append(parts, fmt.Sprintf("%s (%s)", s.name, unread))
 	}
 	if more > 0 {
 		parts = append(parts, fmt.Sprintf("and %d more", more))
@@ -1158,8 +1187,8 @@ func (ag *agentSession) childLine(s *session) string {
 		if a := conn.Access(); a != "" {
 			access = a
 		}
-		if conn.Behind() > 0 {
-			extra = fmt.Sprintf(", %d unread at open", conn.Behind())
+		if unread := s.unreadAtOpen(conn); unread != "" {
+			extra = ", unread at open: " + unread
 		}
 		if conn.CanAddMembers() {
 			extra += ", can add members (hub_add_members)"

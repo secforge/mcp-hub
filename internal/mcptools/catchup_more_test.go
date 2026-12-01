@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -175,5 +176,82 @@ func TestACatchUpSkipsWhatWasAlreadyPushedLive(t *testing.T) {
 		if strings.Contains(d.Body, "message 2") {
 			t.Fatal("the walk pushed again what had been pushed live")
 		}
+	}
+}
+
+// A catch-up that finds no room at all in the delivery window says
+// nothing, rather than "paused after 0 messages" once per conversation,
+// and starts by itself once a confirm frees room.
+func TestACatchUpWaitsForRoomInsteadOfReportingNothing(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		joined := wire.NewJoined("550e8400-e29b-41d4-a716-446655440000", "", "")
+		joined.Features = teamsTestFeatures()
+		joined.ConversationKind = "group"
+		raw, _ := json.Marshal(joined)
+		conn.WriteMessage(websocket.TextMessage, raw)
+		for {
+			var m wire.MessageAfter
+			if err := conn.ReadJSON(&m); err != nil {
+				return
+			}
+			if m.Cursor != "" {
+				conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+				continue
+			}
+			conn.WriteJSON(wire.Msg{Type: wire.TypeMsg, PeerID: "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+				Cursor: "c1", Text: "the waiting message", TS: "ts", Historical: true,
+				Answers: &wire.Anchor{At: m.At, Cursor: m.Cursor}})
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#wait-secret"
+	ctx := context.Background()
+	hub := NewHub()
+	connReq := mcp.CallToolRequest{}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+		t.Fatalf("connect failed: err=%v result=%+v", err, res)
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+	s, _ := hub.session(testConn)
+	conn, _ := s.activeConn()
+	rec := &recordingDeliverer{}
+	s.pusher = harness.PusherForTesting(rec)
+	budget := hub.gate().budget
+	for i := 0; budget.Take("other", fmt.Sprintf("o%d", i), 10); i++ {
+	}
+	s.runCatchUpPush(conn, connstore.Target{}, wire.Anchor{At: "2026-09-01T00:00:00Z"}, catchUpWant{})
+	rec.mu.Lock()
+	n := len(rec.got)
+	rec.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a run with no room pushed %d deliveries: %+v", n, rec.got)
+	}
+	budget.ReleaseAll()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		rec.mu.Lock()
+		var bodies []string
+		for _, d := range rec.got {
+			bodies = append(bodies, d.Body)
+		}
+		rec.mu.Unlock()
+		all := strings.Join(bodies, "\n")
+		if strings.Contains(all, "the waiting message") && strings.Contains(all, "caught up on") {
+			if strings.Contains(all, "PAUSED") {
+				t.Fatalf("reported a pause:\n%s", all)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the run did not start once room was freed:\n%s", all)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

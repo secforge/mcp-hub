@@ -21,6 +21,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/secforge/mcp-hub/internal/connstore"
+	"github.com/secforge/mcp-hub/internal/harness"
 	"github.com/secforge/mcp-hub/internal/hubconn"
 	"github.com/secforge/mcp-hub/internal/wire"
 )
@@ -5779,5 +5780,203 @@ func TestEarlierHistoryIsRecordedOnceAcrossReconnects(t *testing.T) {
 				t.Fatalf("gaps on record: %d, want %d: %+v", len(gaps), want, gaps)
 			}
 		})
+	}
+}
+
+// A conversation without a read position whose record accounts for it
+// until a while ago resumes from there: the walk covers everything since,
+// so nothing is skipped and no gap is recorded.
+func TestPositionlessCatchUpResumesFromTheRecord(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	anchors := make(chan string, 16)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
+			ServerVersion: wire.ProtocolVersion})
+		for {
+			var m wire.MessageAfter
+			if err := conn.ReadJSON(&m); err != nil {
+				return
+			}
+			anchors <- m.At
+			conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#the-link-secret"
+	ctx := context.Background()
+	hub := NewHub()
+	connReq := mcp.CallToolRequest{}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+		t.Fatalf("connect: %v %s", err, textOf(res))
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+	s, _ := hub.session(testConn)
+	s.mu.Lock()
+	id := s.catchUpID
+	s.mu.Unlock()
+	readThrough := time.Now().UTC().Add(-25 * time.Minute).Format(time.RFC3339Nano)
+	if err := connstore.UpdateCatchUp(id, func(cs *connstore.CatchUpState) {
+		cs.ReadThrough = readThrough
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := hub.handleCatchUp(ctx, connReqFor(testConn))
+	if err != nil || res.IsError || strings.Contains(textOf(res), "recorded as a gap") {
+		t.Fatalf("catch-up: %v %s", err, textOf(res))
+	}
+	if got := <-anchors; got != readThrough {
+		t.Fatalf("walked from %q, want the record's %q", got, readThrough)
+	}
+	if gaps := getCatchUpGaps(id); len(gaps) != 0 {
+		t.Fatalf("gaps recorded: %+v", gaps)
+	}
+}
+
+// Joins and leaves not asked for do not count against a gap call's
+// limit: a message behind a long run of them arrives in one call.
+func TestGapWalksPastPresenceWithoutCountingIt(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
+			ServerVersion: wire.ProtocolVersion, Behind: wire.BehindCount(3000), BehindSince: "2026-09-01T09:12:00Z"})
+		gap := []wire.Msg{}
+		for i := 0; i < 40; i++ {
+			ev := []string{"left", "joined"}[i%2]
+			gap = append(gap, wire.Msg{Type: wire.TypeMsg, PeerID: "550e8400-e29b-41d4-a716-446655440077",
+				Name: "office", Text: "office " + ev, Historical: true,
+				TS:     fmt.Sprintf("2026-09-01T09:13:%02dZ", i),
+				Cursor: fmt.Sprintf("g-%d", i), Presence: &wire.Presence{Event: ev,
+					Members: []wire.PresenceMember{{PeerID: "550e8400-e29b-41d4-a716-446655440077", Name: "office"}}}})
+		}
+		gap = append(gap, wire.Msg{Type: wire.TypeMsg, PeerID: "550e8400-e29b-41d4-a716-446655440077",
+			Name: "office", Text: "the one message", Historical: true, TS: "2026-09-01T09:14:00Z", Cursor: "g-40"})
+		for {
+			var m wire.MessageAfter
+			if err := conn.ReadJSON(&m); err != nil {
+				return
+			}
+			a := wire.Anchor{At: m.At, Cursor: m.Cursor}
+			next := -1
+			switch {
+			case m.At == "2026-09-01T09:12:00Z":
+				next = 0
+			case strings.HasPrefix(m.Cursor, "g-"):
+				fmt.Sscanf(m.Cursor, "g-%d", &next)
+				next++
+			}
+			if next >= 0 && next < len(gap) {
+				msg := gap[next]
+				msg.Answers = &a
+				conn.WriteJSON(msg)
+				continue
+			}
+			conn.WriteJSON(wire.NewNoMoreMessages(a))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#the-link-secret"
+	ctx := context.Background()
+	hub := NewHub()
+	connReq := mcp.CallToolRequest{}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+		t.Fatalf("connect: %v %s", err, textOf(res))
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+	if res, err := hub.handleCatchUp(ctx, connReqFor(testConn)); err != nil || res.IsError {
+		t.Fatalf("seek: %v %s", err, textOf(res))
+	}
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"connection": testConn, "gap": true, "limit": 10}
+	res, err := hub.handleCatchUp(ctx, req)
+	if err != nil || res.IsError {
+		t.Fatalf("gap: %v %s", err, textOf(res))
+	}
+	text := textOf(res)
+	if !strings.Contains(text, "the one message") || !strings.Contains(text, "40 join/leave entr(ies)") ||
+		strings.Contains(text, "office left") {
+		t.Fatalf("message behind the joins and leaves not reached in one call:\n%s", text)
+	}
+}
+
+// A server that tells messages from notifications apart is reported that
+// way on connect, not as one number.
+func TestConnectSaysMessagesAndNotificationsApart(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
+			ServerVersion: wire.ProtocolVersion, Behind: wire.BehindCount(30),
+			BehindMessages: wire.BehindCount(4), BehindSince: "2026-09-01T09:12:00Z"})
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#the-link-secret"
+	ctx := context.Background()
+	hub := NewHub()
+	connReq := mcp.CallToolRequest{}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	res, err := hub.handleConnect(ctx, connReq)
+	if err != nil || res.IsError {
+		t.Fatalf("connect: %v %s", err, textOf(res))
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+	text := textOf(res)
+	if !strings.Contains(text, "You were away: 4 message(s) and 26 notification(s) such as joins and leaves "+
+		"(the notifications are not delivered here) arrived since") {
+		t.Fatalf("counts not told apart:\n%s", text)
+	}
+}
+
+// Only messages weigh against the seek threshold where the server counts
+// them apart, joins and leaves are not delivered, and the backlog is
+// pushed; otherwise every entry does.
+func TestWalkCountWeighsMessagesOnly(t *testing.T) {
+	restore := harness.ClearEnvForTesting()
+	defer restore()
+	s := &session{}
+	if got := s.walkCount(504, 1, true); got != 504 {
+		t.Fatalf("pull mode: %d, want every entry", got)
+	}
+	codexPushOnly.Store(true)
+	defer codexPushOnly.Store(false)
+	for _, tc := range []struct {
+		total, msgs int
+		ok          bool
+		want        int
+	}{
+		{504, 1, true, 1},
+		{504, 1, false, 504},
+		{walkNoticesMax + 1, 1, true, walkNoticesMax + 1},
+	} {
+		if got := s.walkCount(tc.total, tc.msgs, tc.ok); got != tc.want {
+			t.Errorf("walkCount(%d, %d, %t) = %d, want %d", tc.total, tc.msgs, tc.ok, got, tc.want)
+		}
+	}
+	s.presence = true
+	if got := s.walkCount(504, 1, true); got != 504 {
+		t.Fatalf("with presence: %d, want every entry", got)
 	}
 }

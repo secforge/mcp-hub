@@ -63,6 +63,10 @@ type restartNote struct {
 	// A notice without it is not pushed at all: it goes in front of the
 	// next tool result instead, so a routine restart wakes nobody.
 	act bool
+	// shown says cursor covers something the reader was shown or asked
+	// for. Without it, cursor covers only joins and leaves the reader did
+	// not ask for, which this client settles itself.
+	shown bool
 }
 
 // quietRestarts reports whether restarts are kept quiet here: in push
@@ -85,7 +89,7 @@ func (s *session) restartArm() {
 		n.timer.Stop()
 		n.timer = nil
 	}
-	n.active, n.lines, n.cursor, n.act = true, nil, "", false
+	n.active, n.lines, n.cursor, n.act, n.shown = true, nil, "", false, false
 }
 
 // restartLead puts the line saying what happened at the top of the
@@ -124,6 +128,27 @@ func (s *session) restartAdd(line, cursor string) bool {
 	}
 	if line != "" {
 		n.lines = append(n.lines, line)
+	}
+	if cursor != "" {
+		n.cursor = cursor
+		n.shown = true
+	}
+	if n.timer != nil {
+		n.timer.Stop()
+	}
+	n.timer = time.AfterFunc(restartQuiet, s.restartFlush)
+	return true
+}
+
+// restartSkipped carries the cursor of a join or leave the reader did not
+// ask for, and reports whether a notice was gathering. It is settled by
+// this client, so it asks nothing of the reader.
+func (s *session) restartSkipped(cursor string) bool {
+	n := &s.restart
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.active {
+		return false
 	}
 	if cursor != "" {
 		n.cursor = cursor
@@ -170,7 +195,13 @@ func (s *session) restartFlush() {
 	}
 	body := strings.Join(lines, "\n")
 	cursor, act := n.cursor, n.act
-	n.active, n.lines, n.cursor, n.act = false, nil, "", false
+	if !n.shown {
+		// Only joins and leaves nobody asked for: confirmed here, not
+		// handed to the reader to confirm.
+		cursor = ""
+		defer s.settleFront()
+	}
+	n.active, n.lines, n.cursor, n.act, n.shown = false, nil, "", false, false
 	if n.timer != nil {
 		n.timer.Stop()
 		n.timer = nil
@@ -257,8 +288,13 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 		lead = "Reconnected " + because + ", away " + away.Round(time.Second).String() + "."
 	}
 	s.restartLead(lead)
+	s.mu.Lock()
+	id := s.catchUpID
+	s.mu.Unlock()
 	switch {
 	case conn.BehindStated() && conn.Behind() == 0:
+		// Nothing arrived meanwhile: read through to now.
+		markReadThrough(id, time.Now())
 		return
 	case away >= autoCatchUpMaxDown:
 		s.restartAct(fmt.Sprintf("It was down for more than %s, so what arrived meanwhile was not "+
@@ -275,7 +311,8 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 		// Capped, so a server that did not say how much is waiting cannot
 		// make the walk deliver more than the bound either.
 		req.Params.Arguments = map[string]any{"connection": s.name, "limit": autoCatchUpMaxMessages}
-		res, err := s.hub.handleCatchUp(context.Background(), req)
+		gapsBefore := len(getCatchUpGaps(id))
+		res, err := s.hub.handleCatchUp(context.WithValue(context.Background(), autoCatchUpKey{}, true), req)
 		switch {
 		case err != nil:
 			s.restartAct("Catching up on what arrived meanwhile could not start (" + noticeText(err.Error()) +
@@ -283,7 +320,9 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 		case res != nil && res.IsError:
 			s.restartAct("Catching up on what arrived meanwhile could not start (" + noticeText(textOfResult(res)) +
 				") — call hub_catch_up.")
-		case res != nil && strings.Contains(textOfResult(res), "hub_catch_up(gap: true)"):
+		case res != nil && len(getCatchUpGaps(id)) > gapsBefore:
+			// Only a range this catch-up skipped: one recorded earlier
+			// was announced when it was.
 			s.restartAct("More arrived than is walked one by one, so the catch-up skipped to recent " +
 				"context; hub_catch_up(gap: true) retrieves the rest.")
 		}

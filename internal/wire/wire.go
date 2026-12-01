@@ -194,6 +194,11 @@ type Joined struct {
 	// recorded, recoverable-on-demand range rather than a silent loss.
 	// Omitted under the same conditions as Behind.
 	BehindSince string `json:"behindSince,omitempty,case:strict"`
+	// BehindMessages is how many of Behind's entries are messages; the rest
+	// are notices such as joins and leaves. Same position as Behind, and
+	// omitted whenever Behind is — or by a server that does not tell the
+	// two apart.
+	BehindMessages *int `json:"behindMessages,omitempty,case:strict"`
 	// Access and HistoryFrom are set only on a conversation carried by an
 	// agent connection: what the grant allows ("read" or "readwrite") and
 	// where its visible history starts (absent: all of it). See agent.go.
@@ -1185,6 +1190,9 @@ type Ack struct {
 	// server that simply doesn't send the field at all. Nil means
 	// unknown/unsupported, not zero.
 	Behind *int `json:"behind,omitempty,case:strict"`
+	// BehindMessages, on the same reply, is how many of Behind are
+	// messages; the rest are notices such as joins and leaves.
+	BehindMessages *int `json:"behindMessages,omitempty,case:strict"`
 	// Latest, on a standalone ack to a server declaring FeatureAckLatest,
 	// asks it to move the read position to the newest message there is,
 	// with no AckCursor. The reply's AckCursor names where it landed.

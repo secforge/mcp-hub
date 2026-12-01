@@ -69,7 +69,14 @@ type catchUpWant struct {
 	OlderBefore string
 	// OlderIsGap says that history was recorded as a gap.
 	OlderIsGap bool
+	// Auto says this client started the run by itself, after a
+	// reconnect, rather than the reader asking for it.
+	Auto bool
 }
+
+// autoCatchUpKey marks the context of a catch-up this client starts by
+// itself.
+type autoCatchUpKey struct{}
 
 // limits resolves a request against the hard caps.
 func (w catchUpWant) limits() (messages, bytes int) {
@@ -119,6 +126,14 @@ func (s *session) runCatchUpPush(conn *hubconn.Conn, id connstore.Target, anchor
 	if s.agent != nil {
 		s.agent.announcedBefore(s)
 	}
+	if free, _ := s.hub.gate().budget.Free(); free <= 1 {
+		// No room for even one message: a run now would only report that
+		// it delivered nothing, once per conversation, into a window the
+		// pause notice already says is full. It starts by itself instead
+		// once a confirm frees room.
+		s.deferCatchUp(conn, id, anchor, want)
+		return
+	}
 	res := s.walkCatchUpPush(conn, id, anchor, want)
 	res.OlderBefore, res.OlderIsGap = want.OlderBefore, want.OlderIsGap
 	if res.CaughtUp && res.Err == nil && res.Delivered == res.Folded &&
@@ -126,8 +141,40 @@ func (s *session) runCatchUpPush(conn *hubconn.Conn, id connstore.Target, anchor
 		return
 	}
 	s.restartFlush()
+	if want.Auto && res.CaughtUp && res.Err == nil && res.Delivered == 0 {
+		// Nobody is waiting for this run's end, and it brought nothing to
+		// read: said with the next tool result rather than as a message
+		// that starts a turn of its own.
+		s.note(fmt.Sprintf("caught up after the reconnect — nothing to read (%d join/leave "+
+			"entr(ies) and %d echo(es) of your own sends left out and marked read). Nothing to "+
+			"confirm.", res.PresenceSkipped, res.OwnSkipped))
+		return
+	}
 	s.pushCatchUpSummary(res)
 }
+
+// deferCatchUp starts the run once a confirm frees room in the delivery
+// window, in turn with every other walk, unless the connection was
+// replaced meanwhile: a new connection starts its own catch-up.
+func (s *session) deferCatchUp(conn *hubconn.Conn, id connstore.Target, anchor wire.Anchor,
+	want catchUpWant) {
+	budget := s.hub.gate().budget
+	key := deferredCatchUp{s}
+	budget.WhenFreed(key, func() {
+		budget.Forget(key)
+		go func() {
+			s.hub.catchUpSlot <- struct{}{}
+			defer func() { <-s.hub.catchUpSlot }()
+			if current, _ := s.activeConn(); current != conn || !conn.Connected() {
+				return
+			}
+			s.runCatchUpPush(conn, id, anchor, want)
+		}()
+	})
+}
+
+// deferredCatchUp keys a session's deferred run in the window's wake list.
+type deferredCatchUp struct{ s *session }
 
 // ownMessageLine is one of this connection's own messages, as a line in
 // the notice about an automatic reconnect: when, and how it began.
@@ -308,7 +355,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 				}
 			}
 			s.skipEcho(ev)
-			s.restartAdd("", ev.Cursor)
+			s.restartSkipped(ev.Cursor)
 			res.PresenceSkipped++
 			anchor = wire.Anchor{Cursor: ev.Cursor}
 			continue
