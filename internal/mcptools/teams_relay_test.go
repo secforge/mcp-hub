@@ -5980,3 +5980,25 @@ func TestWalkCountWeighsMessagesOnly(t *testing.T) {
 		t.Fatalf("with presence: %d, want every entry", got)
 	}
 }
+
+// A connection that read to the end and stayed live has had everything
+// until it drops: the drop moves the record's read-through mark, so the
+// next positionless catch-up does not treat the live time as unread.
+func TestADropAfterReadingToTheEndMovesTheReadThroughMark(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	id := connstore.Target{Link: "wss://example.invalid/hub/join#x-" + uniqueConvID(), Project: "p"}
+	s := &session{}
+	s.catchUpID = id
+	s.droppedLive()
+	if cs, ok, _ := connstore.GetCatchUp(id); ok && cs.ReadThrough != "" {
+		t.Fatalf("a connection that never reached the end moved the mark: %q", cs.ReadThrough)
+	}
+	s.reachedEnd(id, time.Now().Add(-2*time.Hour))
+	before := time.Now()
+	s.droppedLive()
+	cs, _, _ := connstore.GetCatchUp(id)
+	got, err := time.Parse(time.RFC3339Nano, cs.ReadThrough)
+	if err != nil || got.Before(before.Add(-time.Second)) {
+		t.Fatalf("read-through after the drop: %q, want about now", cs.ReadThrough)
+	}
+}

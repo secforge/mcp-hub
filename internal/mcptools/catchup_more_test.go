@@ -255,3 +255,74 @@ func TestACatchUpWaitsForRoomInsteadOfReportingNothing(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A catch-up shows the reader's own messages as one line each — in front
+// of the next delivery, or after the last one in the closing message — so
+// a request it already answered reads as answered.
+func TestACatchUpShowsTheReadersOwnMessagesAsOneLine(t *testing.T) {
+	history := []wire.Msg{
+		{PeerID: "6ba7b810-9dad-11d1-80b4-00c04fd430c8", Text: "please send the hours", TS: "2026-12-01T18:00:00Z"},
+		{PeerID: "550e8400-e29b-41d4-a716-446655440000", Text: "here are the hours for November", TS: "2026-12-01T18:05:00Z", Own: true},
+		{PeerID: "6ba7b810-9dad-11d1-80b4-00c04fd430c8", Text: "thanks", TS: "2026-12-01T18:06:00Z"},
+		{PeerID: "550e8400-e29b-41d4-a716-446655440000", Text: "you are welcome", TS: "2026-12-01T18:07:00Z", Own: true},
+	}
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		joined := wire.NewJoined("550e8400-e29b-41d4-a716-446655440000", "", "")
+		joined.Features = teamsTestFeatures()
+		joined.ConversationKind = "group"
+		raw, _ := json.Marshal(joined)
+		conn.WriteMessage(websocket.TextMessage, raw)
+		for {
+			var m wire.MessageAfter
+			if err := conn.ReadJSON(&m); err != nil {
+				return
+			}
+			next := 0
+			if m.Cursor != "" {
+				fmt.Sscanf(m.Cursor, "c%d", &next)
+			}
+			if next >= len(history) {
+				conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+				continue
+			}
+			h := history[next]
+			h.Type, h.Cursor, h.Historical = wire.TypeMsg, fmt.Sprintf("c%d", next+1), true
+			h.Answers = &wire.Anchor{At: m.At, Cursor: m.Cursor}
+			conn.WriteJSON(h)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#own-secret"
+	ctx := context.Background()
+	hub := NewHub()
+	connReq := mcp.CallToolRequest{}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+		t.Fatalf("connect failed: err=%v result=%+v", err, res)
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+	s, _ := hub.session(testConn)
+	conn, _ := s.activeConn()
+	rec := &recordingDeliverer{}
+	s.pusher = harness.PusherForTesting(rec)
+	s.runCatchUpPush(conn, connstore.Target{}, wire.Anchor{At: "2026-12-01T00:00:00Z"}, catchUpWant{})
+	rec.mu.Lock()
+	var bodies []string
+	for _, d := range rec.got {
+		bodies = append(bodies, d.Body)
+	}
+	rec.mu.Unlock()
+	all := strings.Join(bodies, "\n---\n")
+	first := strings.Index(all, "Your own message at 2026-12-01T18:05:00Z: here are the hours for November")
+	thanks := strings.Index(all, "thanks")
+	last := strings.Index(all, "After that, your own messages:\nYour own message at 2026-12-01T18:07:00Z: you are welcome")
+	if first < 0 || thanks < 0 || last < 0 || first > thanks || thanks > last {
+		t.Fatalf("own messages not shown as lines in their place:\n%s", all)
+	}
+}

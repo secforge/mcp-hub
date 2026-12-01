@@ -1137,6 +1137,7 @@ func (s *session) scheduleReconnect(conn *hubconn.Conn) {
 			"anything sent meanwhile. hub_disconnect stops the retrying.",
 			s.name, downHold(delay).Round(time.Second), why)
 		peers := conn.Peers()
+		s.droppedLive()
 		s.mu.Lock()
 		s.downSince = time.Now()
 		s.restartPeers, s.restartDelay = peers, delay
@@ -2016,7 +2017,9 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 				"Optional, default false. A link to Teams, Slack, WhatsApp or Signal sends every "+
 					"message this connection sends back to it, marked as your own. By default those "+
 					"echoes are not delivered to you — you know what you sent — and reactions, edits "+
-					"and deletes you made are not either. true delivers them. Messages someone wrote "+
+					"and deletes you made are not either; a catch-up shows each of your own "+
+					"messages as one line, so the history it replays shows what you already "+
+					"answered. true delivers them as messages. Messages someone wrote "+
 					"under the same account some other way are always delivered; hub_read shows "+
 					"everything either way. On an agent connection it applies to every conversation")),
 			mcp.WithBoolean("presence", mcp.Description(
@@ -5809,6 +5812,28 @@ func (s *session) positionlessSeekAt() string {
 	return seekAt.Format(time.RFC3339)
 }
 
+// reachedEnd records that a walk on id reached the end of the conversation
+// at at, and that this connection is live from there.
+func (s *session) reachedEnd(id connstore.Target, at time.Time) {
+	markReadThrough(id, at)
+	s.mu.Lock()
+	s.liveThrough = true
+	s.mu.Unlock()
+}
+
+// droppedLive is called when this connection drops: if it had read to the
+// end and stayed live, everything until now was delivered, so the record
+// is read through to here.
+func (s *session) droppedLive() {
+	s.mu.Lock()
+	live, id := s.liveThrough, s.catchUpID
+	s.liveThrough = false
+	s.mu.Unlock()
+	if live {
+		markReadThrough(id, time.Now())
+	}
+}
+
 // markReadThrough records that a walk on id reached the end of the
 // conversation at at: whatever a later seek without a position skips
 // starts no earlier than this.
@@ -6245,7 +6270,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			s.mu.Lock()
 			s.knownContiguous = true
 			s.mu.Unlock()
-			markReadThrough(catchUpIDNow, reachedAt)
+			s.reachedEnd(catchUpIDNow, reachedAt)
 			return mcp.NewToolResultText(seekNote +
 				"[hub: caught up — no more messages after your last known position]" + gapNote), nil
 		case "error":

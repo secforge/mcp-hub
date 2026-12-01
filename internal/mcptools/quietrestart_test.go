@@ -145,8 +145,13 @@ func testQuietRestart(t *testing.T, behindAfterRestart int, pushed bool, wants [
 			t.Fatalf("the notice lacks %q:\n%s", want, note)
 		}
 	}
-	for _, unwanted := range []string{"DOWN", "shutting down", "RECONNECTED AUTOMATICALLY",
-		"my note while the server restarted"} {
+	// The reader's own message is shown as one line, so the history it
+	// reads shows what it already said.
+	if strings.Contains(note, "my note while the server restarted") &&
+		!strings.Contains(note, "Your own message at ") {
+		t.Fatalf("the reader's own message is shown other than as its one line:\n%s", note)
+	}
+	for _, unwanted := range []string{"DOWN", "shutting down", "RECONNECTED AUTOMATICALLY"} {
 		if strings.Contains(note, unwanted) {
 			t.Fatalf("the notice still says %q:\n%s", unwanted, note)
 		}

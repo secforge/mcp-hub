@@ -101,8 +101,12 @@ type catchUpResult struct {
 	Folded int
 	// Repeated counts those of them an earlier notice already showed.
 	Repeated int
-	// OwnSkipped counts echoes of this connection\'s own sends left out.
+	// OwnSkipped counts echoes of this connection\'s own sends not
+	// delivered as messages; each is shown as one line.
 	OwnSkipped int
+	// OwnAfter holds those lines for own messages after the last delivery,
+	// for the closing message.
+	OwnAfter []string
 	// PresenceSkipped counts joins, leaves and member lists left out
 	// because the reader did not ask for them.
 	PresenceSkipped int
@@ -146,8 +150,8 @@ func (s *session) runCatchUpPush(conn *hubconn.Conn, id connstore.Target, anchor
 		// read: said with the next tool result rather than as a message
 		// that starts a turn of its own.
 		s.note(fmt.Sprintf("caught up after the reconnect — nothing to read (%d join/leave "+
-			"entr(ies) and %d echo(es) of your own sends left out and marked read). Nothing to "+
-			"confirm.", res.PresenceSkipped, res.OwnSkipped))
+			"entr(ies) left out and marked read%s). Nothing to confirm.", res.PresenceSkipped,
+			ownCounted(res)) + ownTail(res))
 		return
 	}
 	s.pushCatchUpSummary(res)
@@ -243,6 +247,10 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 	wantPresence := s.wantsPresence()
 	var held []hubconn.Event
 	heldText := ""
+	// ownLines are this connection's own messages, which the reader did not
+	// ask to receive as messages, as one line each: they go in front of the
+	// next delivery, so the history shows what the reader already answered.
+	var ownLines []string
 	release := func(more bool) {
 		run := held
 		held = nil
@@ -283,6 +291,10 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 		if len(run) == 1 {
 			heldText = s.alsoOn(conn, run[0]) + heldText
 		}
+		if len(ownLines) > 0 {
+			heldText = strings.Join(ownLines, "\n") + "\n" + heldText
+			ownLines = nil
+		}
 		if res.Deliveries == 0 {
 			// Said on the first delivery, because a catch-up started by a
 			// reconnect has no tool result the reader saw.
@@ -319,7 +331,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 		}
 		if ev.Kind == "noMoreMessages" {
 			res.CaughtUp = true
-			markReadThrough(id, askedAt)
+			s.reachedEnd(id, askedAt)
 			break
 		}
 		// A REFUSAL, BEFORE THE CURSOR TEST. An error frame carries no
@@ -361,16 +373,20 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 			continue
 		}
 		if !wantOwn && isOwnEcho(ev) {
-			// Not asked for: recorded as handed over so no later walk
-			// offers it, and carried by the restart notice's cursor if
-			// one is gathering.
+			// Not asked for as a message: recorded as handed over so no
+			// later walk offers it, and shown as one line — in the notice
+			// about a reconnect if one is gathering, else in front of the
+			// next delivery or in the closing message — so a reader who
+			// lost track still sees what it already answered.
 			if len(held) > 0 {
 				if release(true); res.Err != nil {
 					break
 				}
 			}
 			s.skipEcho(ev)
-			s.restartAdd("", ev.Cursor)
+			if !s.restartAdd(ownMessageLine(ev), ev.Cursor) {
+				ownLines = append(ownLines, ownMessageLine(ev))
+			}
 			res.OwnSkipped++
 			anchor = wire.Anchor{Cursor: ev.Cursor}
 			continue
@@ -419,6 +435,7 @@ func (s *session) walkCatchUpPush(conn *hubconn.Conn, id connstore.Target, ancho
 	if len(held) > 0 {
 		release(false)
 	}
+	res.OwnAfter = ownLines
 
 	if res.StoppedBy == "" && !res.CaughtUp && res.Err == nil {
 		res.StoppedBy = fmt.Sprintf("this run reached its limit of %d messages or %d KB",
@@ -501,10 +518,9 @@ func (s *session) pushCatchUpSummary(res catchUpResult) {
 	case res.CaughtUp && res.Delivered == 0 && res.PresenceSkipped+res.OwnSkipped > 0:
 		// Nothing was handed to the reader, so there is nothing for it to
 		// confirm: what was skipped is settled by the client itself.
-		text = fmt.Sprintf("[hub: caught up on %s — nothing to read: %d join/leave entr(ies) and %d "+
-			"echo(es) of your own sends were left out as not asked for, and are marked read. "+
-			"Nothing to confirm%s]", s.name, res.PresenceSkipped, res.OwnSkipped,
-			olderUnread(res.OlderBefore, res.OlderIsGap))
+		text = fmt.Sprintf("[hub: caught up on %s — nothing to read: %d join/leave entr(ies) were "+
+			"left out as not asked for, and are marked read%s. Nothing to confirm%s]", s.name,
+			res.PresenceSkipped, ownCounted(res), olderUnread(res.OlderBefore, res.OlderIsGap))
 	case res.CaughtUp:
 		text = fmt.Sprintf("[hub: caught up on %s — %d message(s) delivered, nothing further on the "+
 			"server: the catch-up is COMPLETE, so decide on all of it together now. Confirm the "+
@@ -519,12 +535,31 @@ func (s *session) pushCatchUpSummary(res catchUpResult) {
 			"next run starts from there rather than re-walking]",
 			s.name, res.Delivered, res.Bytes/1024, res.StoppedBy)
 	}
+	text += ownTail(res)
 	// No cursor: this is this client's own words about a run, not a
 	// message anyone can re-fetch.
 	if _, err := s.hub.gate().push(s.pusher, text); err != nil {
 		s.note(fmt.Sprintf("a catch-up run finished but its summary could not be "+
 			"delivered (%v): %d message(s) were pushed.", err, res.Delivered))
 	}
+}
+
+// ownCounted says how many of the run's entries were this connection's own
+// messages, for a closing line that delivered nothing else.
+func ownCounted(res catchUpResult) string {
+	if res.OwnSkipped == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; %d message(s) of your own, listed below", res.OwnSkipped)
+}
+
+// ownTail lists this connection's own messages that came after the run's
+// last delivery, one line each, so the history ends where it really ends.
+func ownTail(res catchUpResult) string {
+	if len(res.OwnAfter) == 0 {
+		return ""
+	}
+	return "\nAfter that, your own messages:\n" + strings.Join(res.OwnAfter, "\n")
 }
 
 // olderUnread is the closing message's reminder that a seek with no

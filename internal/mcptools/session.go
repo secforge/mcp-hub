@@ -112,6 +112,10 @@ type session struct {
 	// prevent. Knowing the gap is empty is the missing premise, and only
 	// the server can supply it.
 	knownContiguous bool
+	// liveThrough says this connection has read to the end of its
+	// conversation and has been live since, so everything until it drops
+	// has been delivered: the drop moves the record's read-through mark.
+	liveThrough bool
 	// seekedSinceConnect records that this connection has already seeked
 	// past a large backlog, so it does so at most once. Conn.Behind() is a
 	// connect-time snapshot that never moves, so without this every
@@ -543,6 +547,7 @@ func (s *session) adoptCatchUp(id connstore.Target, cs connstore.CatchUpState, o
 	// says so. Assuming otherwise on a fresh connection is how a backlog
 	// gets skipped.
 	s.knownContiguous = false
+	s.liveThrough = false
 	// handedOverAhead's entries are cursors witnessed live for THIS
 	// connection's message stream — carrying them into a DIFFERENT
 	// identity would be a stale-cursor bleed. So start from nil, then load

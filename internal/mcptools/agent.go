@@ -835,6 +835,7 @@ func (ag *agentSession) scheduleReconnect(prev *hubconn.Agent) {
 		}
 		ag.mu.Unlock()
 		for _, s := range children {
+			s.droppedLive()
 			s.mu.Lock()
 			s.downSince = time.Now()
 			s.mu.Unlock()
@@ -1402,6 +1403,9 @@ func (ag *agentSession) retryReopen(a *hubconn.Agent, s *session, attempt int, w
 		s.downSince = time.Now()
 	}
 	s.mu.Unlock()
+	if attempt == 1 {
+		s.droppedLive()
+	}
 	if attempt == 1 && pushOnly() {
 		// What the reopen brings is gathered from here on, as after a
 		// restart; see quietrestart.go.
