@@ -294,7 +294,7 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 	switch {
 	case conn.BehindStated() && conn.Behind() == 0:
 		// Nothing arrived meanwhile: read through to now.
-		markReadThrough(id, time.Now())
+		s.reachedEnd(id, time.Now())
 		return
 	case away >= autoCatchUpMaxDown:
 		s.restartAct(fmt.Sprintf("It was down for more than %s, so what arrived meanwhile was not "+
