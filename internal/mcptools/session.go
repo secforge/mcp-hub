@@ -113,8 +113,9 @@ type session struct {
 	// the server can supply it.
 	knownContiguous bool
 	// liveThrough says this connection has read to the end of its
-	// conversation and has been live since, so everything until it drops
-	// has been delivered: the drop moves the record's read-through mark.
+	// conversation and nothing has arrived since, so the time until it
+	// drops holds nothing unread: the drop moves the record's read-through
+	// mark. A message pushed live clears it.
 	liveThrough bool
 	// seekedSinceConnect records that this connection has already seeked
 	// past a large backlog, so it does so at most once. Conn.Behind() is a
@@ -717,6 +718,9 @@ func (s *session) noteLive(cursor string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A message handed over live is not read until it is confirmed: a drop
+	// must not record the time it arrived in as read through.
+	s.liveThrough = false
 	if s.live == nil {
 		s.live = map[string]bool{}
 	}

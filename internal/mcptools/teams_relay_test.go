@@ -6002,3 +6002,20 @@ func TestADropAfterReadingToTheEndMovesTheReadThroughMark(t *testing.T) {
 		t.Fatalf("read-through after the drop: %q, want about now", cs.ReadThrough)
 	}
 }
+
+// A message pushed live and not yet confirmed keeps the read-through mark
+// where it was: the time it arrived in is not read.
+func TestALiveMessageKeepsTheReadThroughMark(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	id := connstore.Target{Link: "wss://example.invalid/hub/join#x-" + uniqueConvID(), Project: "p"}
+	s := &session{}
+	s.catchUpID = id
+	reached := time.Now().Add(-2 * time.Hour)
+	s.reachedEnd(id, reached)
+	s.noteLive("live-1")
+	s.droppedLive()
+	cs, _, _ := connstore.GetCatchUp(id)
+	if want := reached.UTC().Format(time.RFC3339Nano); cs.ReadThrough != want {
+		t.Fatalf("read-through moved past an unconfirmed live message: %q, want %q", cs.ReadThrough, want)
+	}
+}
