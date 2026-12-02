@@ -22,8 +22,13 @@ import (
 
 // Request states.
 const (
-	StateOpen      = "open"
-	StateAnswered  = "answered"
+	StateOpen = "open"
+	// StateQuestioned is open, with a question from the person waiting for
+	// a revision (wire revision 4).
+	StateQuestioned = "questioned"
+	StateAnswered   = "answered"
+	// StateDeclined is answered with a decline.
+	StateDeclined  = "declined"
 	StateWithdrawn = "withdrawn"
 	StateExpired   = "expired"
 )
@@ -127,7 +132,24 @@ type Entry struct {
 	Signature string `json:"signature,omitempty"`
 	// Notes records every answer that was not taken, and why.
 	Notes []string `json:"notes,omitempty"`
+	// Question and QuestionSignature are the person's question waiting
+	// for a revision, while the request is questioned.
+	Question          string `json:"question,omitempty"`
+	QuestionSignature string `json:"questionSignature,omitempty"`
+	// Rounds are the earlier questions and revisions, oldest first.
+	Rounds []Round `json:"rounds,omitempty"`
 }
+
+// Round is one question and the revision that answered it.
+type Round struct {
+	Question string `json:"question"`
+	// Request is the plaintext the question was about.
+	Request string `json:"request"`
+}
+
+// Waiting reports whether the request can still be answered: open, or
+// questioned.
+func (e *Entry) Waiting() bool { return e.State == StateOpen || e.State == StateQuestioned }
 
 // Proof is the entry's answer as a proof another agent can verify.
 func (e *Entry) Proof() (Proof, bool) {
@@ -226,10 +248,10 @@ func Update(project string, now time.Time, fn func(*State) error) error {
 // keepClosed, and used proofs once they could no longer be accepted.
 func (st *State) tidy(now time.Time) {
 	for id, e := range st.Requests {
-		if e.State == StateOpen && expired(e.ExpiresAt, now) {
+		if e.Waiting() && expired(e.ExpiresAt, now) {
 			e.State, e.ClosedAt = StateExpired, now.UTC().Format(time.RFC3339)
 		}
-		if e.State != StateOpen {
+		if !e.Waiting() {
 			if closed, err := time.Parse(time.RFC3339, e.ClosedAt); err == nil && now.Sub(closed) > keepClosed {
 				delete(st.Requests, id)
 			}

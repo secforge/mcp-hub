@@ -37,11 +37,16 @@ type approvalServer struct {
 	features map[string]json.RawMessage
 	refuse   string
 	answer   func(rq approvals.Request, plain []byte) []approvals.Signed
+	// question, when set, is asked before any answer: the phone answers
+	// only the revision that replies to it.
+	question func(rq approvals.Request, plain []byte) approvals.Signed
 
 	mu       sync.Mutex
 	requests []wire.ApprovalRequest
 	acks     []string
 	withdraw []string
+	qacks    []string
+	revised  []approvals.Request
 }
 
 func newApprovalServer(t *testing.T) *approvalServer {
@@ -90,6 +95,25 @@ func (as *approvalServer) hub(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, _ := json.Marshal(f)
 		switch f["type"] {
+		case "approvalQuestionAck":
+			as.mu.Lock()
+			as.qacks = append(as.qacks, f["requestId"].(string))
+			as.mu.Unlock()
+		case "approvalRevise":
+			var v wire.ApprovalRevise
+			json.Unmarshal(raw, &v)
+			conn.WriteJSON(wire.ApprovalReviseAck{Type: wire.TypeApprovalReviseAck, ID: v.ID, OK: true,
+				RequestID: v.RequestID, State: "open"})
+			plain, err := approvals.Open(v.Envelope, phone, 1<<16)
+			if err != nil {
+				continue
+			}
+			var rq approvals.Request
+			json.Unmarshal(plain, &rq)
+			as.mu.Lock()
+			as.revised = append(as.revised, rq)
+			as.mu.Unlock()
+			as.answerTo(conn, rq, plain)
 		case "approvalAnswerAck":
 			as.mu.Lock()
 			as.acks = append(as.acks, f["requestId"].(string))
@@ -118,14 +142,125 @@ func (as *approvalServer) hub(w http.ResponseWriter, r *http.Request) {
 			}
 			var rq approvals.Request
 			json.Unmarshal(plain, &rq)
-			asker, _ := age.ParseX25519Recipient(rq.Asker.AgeRecipient)
-			for _, signed := range as.answer(rq, plain) {
-				body, _ := json.Marshal(signed)
-				env := sealTo(body, asker)
-				conn.WriteJSON(wire.ApprovalAnswer{Type: wire.TypeApprovalAnswer, RequestID: q.RequestID,
-					Envelope: env, AnsweredAt: rq.CreatedAt})
+			if as.question != nil {
+				asker, _ := age.ParseX25519Recipient(rq.Asker.AgeRecipient)
+				body, _ := json.Marshal(as.question(rq, plain))
+				conn.WriteJSON(wire.ApprovalQuestion{Type: wire.TypeApprovalQuestion, RequestID: q.RequestID,
+					Envelope: sealTo(body, asker), AskedAt: rq.CreatedAt})
+				continue
 			}
+			as.answerTo(conn, rq, plain)
 		}
+	}
+}
+
+func (as *approvalServer) answerTo(conn *websocket.Conn, rq approvals.Request, plain []byte) {
+	asker, _ := age.ParseX25519Recipient(rq.Asker.AgeRecipient)
+	for _, signed := range as.answer(rq, plain) {
+		body, _ := json.Marshal(signed)
+		conn.WriteJSON(wire.ApprovalAnswer{Type: wire.TypeApprovalAnswer, RequestID: rq.RequestID,
+			Envelope: sealTo(body, asker), AnsweredAt: rq.CreatedAt})
+	}
+}
+
+// signQuestion is the test phone's signed question about rq.
+func signQuestion(rq approvals.Request, plain []byte, text, prefix string) approvals.Signed {
+	q := approvals.Question{Text: text,
+		Approver: approvals.Approver{Label: "Test-Phone", SignKey: "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ"},
+		Asker:    rq.Asker, ExpiresAt: rq.ExpiresAt, RequestHash: approvals.Hash(plain), RequestID: rq.RequestID,
+		SignedAt: rq.CreatedAt, V: 1}
+	raw, _ := json.Marshal(q)
+	seed, _ := hex.DecodeString(phoneSeedHex)
+	sig := ed25519.Sign(ed25519.NewKeyFromSeed(seed), append([]byte(prefix), raw...))
+	return approvals.Signed{Statement: string(raw), Signature: base64.RawURLEncoding.EncodeToString(sig)}
+}
+
+// A person asks a question before answering; the agent revises the
+// request, and the person declines the revision. An answer to the first
+// revision is not taken, and a question signed as an answer is refused.
+func TestAQuestionIsAnsweredByARevisionAndTheRevisionDeclined(t *testing.T) {
+	as := newApprovalServer(t)
+	as.features["approvals"] = json.RawMessage(`{"maxEnvelopeBytes":65536,"maxLifetimeSeconds":604800,"decline":true,"questions":true}`)
+	var first []byte
+	var firstRq approvals.Request
+	as.question = func(rq approvals.Request, plain []byte) approvals.Signed {
+		first, firstRq = plain, rq
+		return signQuestion(rq, plain, "Which export, the monthly one?", approvals.QuestionPrefix)
+	}
+	as.answer = func(rq approvals.Request, plain []byte) []approvals.Signed {
+		return []approvals.Signed{
+			sign(statementFor(firstRq, first, "yes", "")),
+			sign(statementFor(rq, plain, approvals.Declined, "not this week")),
+		}
+	}
+	h := connectApprovals(t, as)
+	res := fileCall(t, h.handleApprovalRequest, map[string]any{"connection": testConn, "approver": "steffen",
+		"text": "Delete the export?"})
+	if res.IsError {
+		t.Fatal(textOf(res))
+	}
+	id := requestIDIn.FindStringSubmatch(textOf(res))[1]
+	got := received(t, h, "QUESTION from steffen")
+	if !strings.Contains(got, `"Which export, the monthly one?"`) || !strings.Contains(got, "hub_approval_revise") {
+		t.Fatalf("question notice: %s", got)
+	}
+	if !firstRqDeclines(firstRq) {
+		t.Fatalf("the request does not offer a decline: %+v", firstRq)
+	}
+	res = fileCall(t, h.handleApprovals, map[string]any{"requestId": id})
+	if !strings.Contains(textOf(res), "QUESTIONED") || !strings.Contains(textOf(res), "waiting for hub_approval_revise") {
+		t.Fatalf("approvals while questioned: %s", textOf(res))
+	}
+	res = fileCall(t, h.handleApprovalRevise, map[string]any{"connection": testConn, "requestId": id,
+		"text": "Delete the **monthly** export of November?"})
+	if res.IsError || !strings.Contains(textOf(res), "revision 2") {
+		t.Fatalf("revise: %s", textOf(res))
+	}
+	got = received(t, h, "APPROVAL DECLINED")
+	if !strings.Contains(got, `declined it, reason: "not this week"`) || !strings.Contains(got, "INVALID APPROVAL ANSWER") {
+		t.Fatalf("answers: %s", got)
+	}
+	as.mu.Lock()
+	rv := as.revised
+	qacks := append([]string(nil), as.qacks...)
+	as.mu.Unlock()
+	if len(rv) != 1 || rv[0].Rev != 2 || rv[0].RequestID != id || rv[0].CreatedAt != firstRq.CreatedAt ||
+		rv[0].ExpiresAt != firstRq.ExpiresAt || rv[0].RevisedAt == "" ||
+		rv[0].InReplyTo != approvals.QuestionHash(signQuestion(firstRq, first, "Which export, the monthly one?", approvals.QuestionPrefix).Statement) {
+		t.Fatalf("revision: %+v", rv)
+	}
+	if len(qacks) != 1 || qacks[0] != id {
+		t.Fatalf("question acks %v", qacks)
+	}
+	res = fileCall(t, h.handleApprovals, map[string]any{"requestId": id})
+	if !strings.Contains(textOf(res), "DECLINED") || !strings.Contains(textOf(res), "round 1") {
+		t.Fatalf("approvals after: %s", textOf(res))
+	}
+	res = fileCall(t, h.handleApprovalRevise, map[string]any{"connection": testConn, "requestId": id, "text": "again"})
+	if !res.IsError || !strings.Contains(textOf(res), "no question waiting") {
+		t.Fatalf("second revise: %s", textOf(res))
+	}
+}
+
+func firstRqDeclines(rq approvals.Request) bool { return rq.Decline }
+
+// A question signed as an answer, or an answer signed as a question, does
+// not verify.
+func TestAQuestionNeverPassesForAnAnswer(t *testing.T) {
+	as := newApprovalServer(t)
+	as.question = func(rq approvals.Request, plain []byte) approvals.Signed {
+		return signQuestion(rq, plain, "Really?", approvals.SigningPrefix)
+	}
+	as.answer = func(approvals.Request, []byte) []approvals.Signed { return nil }
+	h := connectApprovals(t, as)
+	res := fileCall(t, h.handleApprovalRequest, map[string]any{"connection": testConn, "approver": "steffen",
+		"text": "Restart vm5?"})
+	if res.IsError {
+		t.Fatal(textOf(res))
+	}
+	got := received(t, h, "INVALID QUESTION")
+	if !strings.Contains(got, "the signature does not verify") {
+		t.Fatalf("notice: %s", got)
 	}
 }
 
@@ -203,7 +338,7 @@ func TestAnApprovalIsAskedAnsweredVerifiedAckedAndPassedOnOnce(t *testing.T) {
 	}
 	res = fileCall(t, h.handleApprovalVerify, map[string]any{"proof": proof[1]})
 	if res.IsError || !strings.Contains(textOf(res), "VALID, signed by steffen") || !strings.Contains(textOf(res), "Answer: yes") ||
-		!strings.Contains(textOf(res), `Offered: "yes", "no", or free text`) {
+		!strings.Contains(textOf(res), `Offered: "yes", "no", free text, or a decline`) {
 		t.Fatalf("verify: %s", textOf(res))
 	}
 	res = fileCall(t, h.handleApprovalVerify, map[string]any{"proof": proof[1]})

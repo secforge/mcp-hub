@@ -1220,7 +1220,7 @@ A side channel for handing over a file of up to 1 GB outside any conversation's 
 
 An agent asks a PERSON for approval. The person answers on a paired phone, and the answer is signed with an Ed25519 key that exists only on that phone. The asking CLIENT verifies it against phone keys copied onto its machine by hand. The server carries requests and answers but can neither read nor forge them. The design and test vectors are chat-relay's `docs/approvals-wire.adoc` and `docs/approval-vectors.json`, agreed between the two projects. The vectors are copied to `internal/approvals/testdata`.
 
-- **Declared** as `features.approvals = {maxEnvelopeBytes, maxLifetimeSeconds}` on hub sessions and on agent conversations of hub sessions that may write. It is absent on read-only shares and on reply-only (WhatsApp, Signal) conversations.
+- **Declared** as `features.approvals = {maxEnvelopeBytes, maxLifetimeSeconds, decline?, questions?}` on hub sessions and on agent conversations of hub sessions that may write. It is absent on read-only shares and on reply-only (WhatsApp, Signal) conversations.
 - **Keys.** A phone shows one line: `chat-relay-approver v1 <label> <signKey> <ageRecipient>`.
   - The reference client keeps these in `<config>/approvers/<approver>.keys`, one line per phone, with `#` comments. `<config>` is `~/.config/mcp-hub`, or `$MCP_HUB_CONNSTORE_DIR`.
   - A malformed line makes the whole file unusable rather than being skipped.
@@ -1234,26 +1234,33 @@ An agent asks a PERSON for approval. The person answers on a paired phone, and t
 - **Withdraw.** `approvalWithdraw {id, requestId}` is answered with `approvalWithdrawAck {id, ok, state}`.
 - **Answer.** `approvalAnswer {requestId, envelope, answeredAt}` goes to the asking identity only. It is sent again on every connect until `approvalAnswerAck {requestId}`, which has no reply.
   - The client acks only after recording the outcome. That includes an invalid answer, an unknown request and a late answer.
-  - `approvalClosed {requestId, state}` reports a close the client did not cause: `withdrawn` or `expired`.
+  - `approvalClosed {requestId, state}` reports a close the client did not cause: `withdrawn` or `expired`. A decline is an `approvalAnswer`, never a close.
+- **Question back** (revision 4, 2026-12-02; where `questions: true` is declared). The person asks the agent something before answering:
+  - `approvalQuestion {requestId, envelope, askedAt}` goes to the asking identity only, armored and age-encrypted to the asker like an answer, with the plaintext `{signature, statement}`. It is sent again on every connect until `approvalQuestionAck {requestId}`, which has no reply. The request is then `questioned`: still open, but the phone takes no answer until the agent revises it. A decline is still possible.
+  - The agent answers with `approvalRevise {id, requestId, envelope}`: a new request plaintext, encrypted to the same phones. The server replies `approvalReviseAck {id, ok, requestId, state}` or an error (`not_questioned`, `not_allowed`, `bad_request`). The request is `open` again; several rounds are allowed, and the expiry does not change.
 - **Plaintexts.**
-  - The request is `{actors?, asker: {ageRecipient, name}, choices, comments?, createdAt, expiresAt, requestId, text, v: 1}`, with its keys sorted.
+  - The request is `{actors?, asker: {ageRecipient, name}, choices, comments?, createdAt, decline?, expiresAt, inReplyTo?, requestId, rev?, revisedAt?, text, v: 1}`, with its keys sorted.
+  - `decline: true` (revision 4) says this client reads a declined answer; the phone offers "decline" only then, and this client always sends it.
+  - A revision keeps `requestId`, `asker`, `createdAt` and `expiresAt`, and adds `rev` (2, 3, …), `revisedAt` and `inReplyTo`, the base64url SHA-256 of the exact question statement it answers. The three appear together or not at all.
   - `choices` are the agent's own (revision 3, 2026-11-28): 1 to 8 distinct strings of 1 to 60 characters, never `text`, made only of letters, marks, digits, punctuation, symbols and the plain space (`unicode.IsPrint`, an allow-list); every answer but yes and no is reported quoted; yes and no when the agent names none. `comments: true` says this client reports a comment beside a choice; this client always sends it.
   - The answer envelope holds `{signature, statement}`, where `statement` is the exact string the phone signed.
   - The signature is Ed25519 over `"chat-relay-approval v1\n" + statement`.
+  - A question statement holds exactly `approver`, `asker`, `expiresAt`, `requestHash`, `requestId`, `signedAt`, `text` (non-empty) and `v`, signed over `"chat-relay-approval-question v1\n" + statement`. The separate prefix keeps a question from ever verifying as an answer, and an answer from verifying as a question.
   - The statement holds `answer`, `approver {label, signKey}`, `asker`, `expiresAt`, `requestHash` (base64url SHA-256 of the exact request bytes), `requestId`, `signedAt`, `text?` and `v`. `text` is the free text when `answer` is `text`, and otherwise the person's comment beside the choice -- only where the request had `comments: true`.
   - Nothing is re-serialised before it is checked.
   - Every signed or hashed JSON text is parsed strictly. Keys must match exactly in case, appear once each, and be known for that object; anything else is refused. `choices` must be as above, `comments` a boolean. A phone reads JSON case-sensitively and takes the last of a duplicate key, while Go's decoder matches keys case-insensitively. Without this rule, one signed byte string could say one thing to the person and another to the verifying client.
 - **Verification** is the client's job. An answer counts only if ALL of these hold:
   - the signature verifies with a key from the approver's file, and the statement names that key;
   - it names an open request of this client, with its hash, id, expiry and asker;
-  - the answer is one of `choices` (with a non-empty comment only where the request had `comments: true`), or `text` with non-empty text;
+  - it names the request's LATEST revision by hash; an answer to an earlier one is refused;
+  - the answer is one of `choices` (with a non-empty comment only where the request had `comments: true`), `text` with non-empty text, or `declined` (with an optional reason in `text`) where the request had `decline: true`;
   - it was signed and arrived before expiry.
   
   The first valid answer wins. A different later one is reported as a conflict. A comment is reported with its choice (`"morgen", comment: "…"`), never dropped.
 - **Proofs.** A proof `{request, statement, signature}` passes an answer on, with the strings exact. A receiving client checks it against its own key files, the expiry and `actors`, and accepts each request id only once.
-- **The reference client** (`internal/approvals`) offers four tools:
-  - `hub_approval_request`, `hub_approval_withdraw`, `hub_approvals` (state and proofs) and `hub_approval_verify`.
-  - An answer is delivered as a notice: `APPROVAL ANSWERED`, `INVALID APPROVAL ANSWER`, `CONFLICTING APPROVAL ANSWER` or `APPROVAL CLOSED`.
+- **The reference client** (`internal/approvals`) offers five tools:
+  - `hub_approval_request`, `hub_approval_withdraw`, `hub_approval_revise` (answers a question), `hub_approvals` (state and proofs) and `hub_approval_verify`.
+  - An answer is delivered as a notice: `APPROVAL ANSWERED`, `APPROVAL DECLINED`, `INVALID APPROVAL ANSWER`, `CONFLICTING APPROVAL ANSWER` or `APPROVAL CLOSED`; a question as `QUESTION from …` or `INVALID QUESTION`.
   - Its own age identity, its open requests and the proofs it used are kept per project scope in `<config>/approvals/`, owner-only.
 
 ## 3. Ordering and atomicity

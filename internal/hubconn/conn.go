@@ -2720,7 +2720,8 @@ func (c *Conn) readLoop() {
 			continue
 		}
 		c.openEvent(&ev)
-		if (ev.Kind == "approvalAnswer" || ev.Kind == "approvalClosed") && !c.handleApproval(&ev) {
+		if (ev.Kind == "approvalAnswer" || ev.Kind == "approvalQuestion" || ev.Kind == "approvalClosed") &&
+			!c.handleApproval(&ev) {
 			continue
 		}
 		// Before any routing: a catch-up answer is diverted to its waiting
@@ -3005,7 +3006,7 @@ func decodeEvent(raw []byte) (Event, bool) {
 		}
 		return Event{Kind: "fileUploadReady", FileReady: &f, CorrelationID: f.ID}, true
 	case wire.TypeApprovalRequestAck, wire.TypeApprovalWithdrawAck, wire.TypeApprovalAnswer,
-		wire.TypeApprovalClosed:
+		wire.TypeApprovalClosed, wire.TypeApprovalQuestion, wire.TypeApprovalReviseAck:
 		return decodeApproval(typ, raw)
 	case wire.TypeAddMembersAck:
 		var a wire.AddMembersAck

@@ -17,7 +17,8 @@ type ApprovalFrame struct {
 	OKStated   bool
 }
 
-// ApprovalHandler processes an approvalAnswer or approvalClosed as it
+// ApprovalHandler processes an approvalAnswer, approvalQuestion or
+// approvalClosed as it
 // arrives, before it is buffered: it verifies and records the outcome,
 // acks an answer, and returns the notice the reader is shown. An empty
 // notice drops the event. Set once, by whoever holds the approval state.
@@ -47,6 +48,21 @@ func decodeApproval(t wire.Type, raw []byte) (Event, bool) {
 		}
 		return Event{Kind: "approvalAnswer",
 			Approval: &ApprovalFrame{RequestID: a.RequestID, Envelope: a.Envelope, AnsweredAt: a.AnsweredAt}}, true
+	case wire.TypeApprovalReviseAck:
+		var a wire.ApprovalReviseAck
+		if json.Unmarshal(raw, &a) != nil {
+			return Event{}, false
+		}
+		return Event{Kind: "approvalReviseAck", CorrelationID: a.ID, ActionOK: a.OK,
+			ActionOKStated: statesOK(raw),
+			Approval:       &ApprovalFrame{RequestID: a.RequestID, State: a.State, OK: a.OK}}, true
+	case wire.TypeApprovalQuestion:
+		var a wire.ApprovalQuestion
+		if json.Unmarshal(raw, &a) != nil || a.RequestID == "" {
+			return Event{}, false
+		}
+		return Event{Kind: "approvalQuestion",
+			Approval: &ApprovalFrame{RequestID: a.RequestID, Envelope: a.Envelope, AnsweredAt: a.AskedAt}}, true
 	case wire.TypeApprovalClosed:
 		var a wire.ApprovalClosed
 		if json.Unmarshal(raw, &a) != nil || a.RequestID == "" {
@@ -98,6 +114,20 @@ func (c *Conn) ApprovalWithdraw(requestID string) (Event, bool, error) {
 	})
 }
 
+// ApprovalRevise sends a revision answering a question and waits for the
+// answer: an "approvalReviseAck", or an "error".
+func (c *Conn) ApprovalRevise(requestID, envelope string) (Event, bool, error) {
+	return c.awaitAnswer("approvalReviseAck", func(id string) any {
+		return wire.ApprovalRevise{Type: wire.TypeApprovalRevise, ID: id, RequestID: requestID, Envelope: envelope}
+	})
+}
+
+// ApprovalQuestionAck stops the server redelivering a question. Send it
+// only once the question is durably recorded.
+func (c *Conn) ApprovalQuestionAck(requestID string) error {
+	return c.writeJSON(wire.ApprovalQuestionAck{Type: wire.TypeApprovalQuestionAck, RequestID: requestID})
+}
+
 // ApprovalAnswerAck stops the server redelivering an answer. Send it only
 // once the outcome is durably recorded.
 func (c *Conn) ApprovalAnswerAck(requestID string) error {
@@ -106,16 +136,16 @@ func (c *Conn) ApprovalAnswerAck(requestID string) error {
 
 func formatApprovalEvent(e Event) (string, bool) {
 	switch e.Kind {
-	case "approvalAnswer", "approvalClosed":
+	case "approvalAnswer", "approvalQuestion", "approvalClosed":
 		return e.Text, true
-	case "approvalRequestAck", "approvalWithdrawAck":
+	case "approvalRequestAck", "approvalWithdrawAck", "approvalReviseAck":
 		id := ""
 		if e.Approval != nil && e.Approval.RequestID != "" {
 			id = " " + e.Approval.RequestID
 		}
 		return fmt.Sprintf("[hub: a late answer arrived to an approval %s%s: ok=%t — hub_approvals() "+
 			"shows where it stands]", map[string]string{"approvalRequestAck": "request",
-			"approvalWithdrawAck": "withdraw"}[e.Kind], id, e.ActionOK), true
+			"approvalWithdrawAck": "withdraw", "approvalReviseAck": "revision"}[e.Kind], id, e.ActionOK), true
 	}
 	return "", false
 }

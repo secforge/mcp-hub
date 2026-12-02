@@ -70,6 +70,10 @@ const (
 	TypeApprovalAnswer      Type = "approvalAnswer"
 	TypeApprovalAnswerAck   Type = "approvalAnswerAck"
 	TypeApprovalClosed      Type = "approvalClosed"
+	TypeApprovalQuestion    Type = "approvalQuestion"
+	TypeApprovalQuestionAck Type = "approvalQuestionAck"
+	TypeApprovalRevise      Type = "approvalRevise"
+	TypeApprovalReviseAck   Type = "approvalReviseAck"
 )
 
 // ProtocolVersion identifies the wire protocol's schema. Bump it only for a
@@ -1800,6 +1804,12 @@ const FeatureApprovals = "approvals"
 type ApprovalsFeature struct {
 	MaxEnvelopeBytes   int   `json:"maxEnvelopeBytes,omitempty,case:strict"`
 	MaxLifetimeSeconds int64 `json:"maxLifetimeSeconds,omitempty,case:strict"`
+	// Decline: the phone offers a decline on a request that allows it
+	// (revision 4).
+	Decline bool `json:"decline,omitempty,case:strict"`
+	// Questions: the person can ask a question back, answered with
+	// ApprovalRevise (revision 4).
+	Questions bool `json:"questions,omitempty,case:strict"`
 }
 
 // ApprovalRequest asks the phones named by Approvers (fingerprints) for
@@ -1853,6 +1863,41 @@ type ApprovalAnswer struct {
 type ApprovalAnswerAck struct {
 	Type      Type   `json:"type,case:strict"`
 	RequestID string `json:"requestId,case:strict"`
+}
+
+// ApprovalQuestion carries a person's question about a request, signed
+// and encrypted to the asker like an answer (revision 4). It is delivered
+// again on every connect until ApprovalQuestionAck names it.
+type ApprovalQuestion struct {
+	Type      Type   `json:"type,case:strict"`
+	RequestID string `json:"requestId,case:strict"`
+	Envelope  string `json:"envelope,case:strict"`
+	AskedAt   string `json:"askedAt,omitempty,case:strict"`
+}
+
+// ApprovalQuestionAck stops a question's redelivery. It has no reply.
+type ApprovalQuestionAck struct {
+	Type      Type   `json:"type,case:strict"`
+	RequestID string `json:"requestId,case:strict"`
+}
+
+// ApprovalRevise answers a question with a new revision of the request,
+// encrypted to the same phones (revision 4). Answered with
+// ApprovalReviseAck or an error.
+type ApprovalRevise struct {
+	Type      Type   `json:"type,case:strict"`
+	ID        string `json:"id,omitempty,case:strict"`
+	RequestID string `json:"requestId,case:strict"`
+	Envelope  string `json:"envelope,case:strict"`
+}
+
+// ApprovalReviseAck answers ApprovalRevise.
+type ApprovalReviseAck struct {
+	Type      Type   `json:"type,case:strict"`
+	ID        string `json:"id,omitempty,case:strict"`
+	OK        bool   `json:"ok,case:strict"`
+	RequestID string `json:"requestId,case:strict"`
+	State     string `json:"state,omitempty,case:strict"`
 }
 
 // ApprovalClosed says a request was closed by something other than this

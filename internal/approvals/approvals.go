@@ -34,6 +34,16 @@ import (
 // phone key signs nothing that is valid anywhere else.
 const SigningPrefix = "chat-relay-approval v1\n"
 
+// QuestionPrefix is put in front of a question statement before it is
+// signed (wire revision 4): a question can never verify as an answer, nor
+// an answer as a question.
+const QuestionPrefix = "chat-relay-approval-question v1\n"
+
+// Declined is the answer of a person who declined the request (wire
+// revision 4): offered by the phone where the request allows it, never a
+// choice of the agent's.
+const Declined = "declined"
+
 // keyLinePrefix starts every approver key line a phone shows.
 const keyLinePrefix = "chat-relay-approver"
 
@@ -110,10 +120,33 @@ type Request struct {
 	// revision 3); without it the phone attaches none.
 	Comments  bool   `json:"comments,omitempty"`
 	CreatedAt string `json:"createdAt"`
+	// Decline says this client reads a declined answer (wire revision 4);
+	// without it the phone offers no decline.
+	Decline   bool   `json:"decline,omitempty"`
 	ExpiresAt string `json:"expiresAt"`
+	// InReplyTo is, on a revision, the hash of the question it answers
+	// (QuestionHash).
+	InReplyTo string `json:"inReplyTo,omitempty"`
 	RequestID string `json:"requestId"`
+	// Rev is a revision's number, from 2; absent on the first.
+	Rev int `json:"rev,omitempty"`
+	// RevisedAt is when a revision was made; CreatedAt stays the first's.
+	RevisedAt string `json:"revisedAt,omitempty"`
 	Text      string `json:"text"`
 	V         int    `json:"v"`
+}
+
+// Question is what a phone signs to ask the agent something before
+// answering (wire revision 4).
+type Question struct {
+	Approver    Approver `json:"approver"`
+	Asker       Asker    `json:"asker"`
+	ExpiresAt   string   `json:"expiresAt"`
+	RequestHash string   `json:"requestHash"`
+	RequestID   string   `json:"requestId"`
+	SignedAt    string   `json:"signedAt"`
+	Text        string   `json:"text"`
+	V           int      `json:"v"`
 }
 
 // Approver is a statement's signer as the statement names it.
@@ -176,6 +209,80 @@ func (r Request) Encode() ([]byte, error) {
 func Hash(plain []byte) string {
 	sum := sha256.Sum256(plain)
 	return b64.EncodeToString(sum[:])
+}
+
+// QuestionHash is a question's hash as a revision names it in InReplyTo:
+// over the exact statement string.
+func QuestionHash(statement string) string { return Hash([]byte(statement)) }
+
+// signerOf finds the key among keys that signed prefix+statement.
+func signerOf(prefix, statement, signature string, keys []Key) (Key, bool) {
+	sig, err := b64.DecodeString(signature)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return Key{}, false
+	}
+	msg := append([]byte(prefix), statement...)
+	for _, k := range keys {
+		if ed25519.Verify(k.pub, msg, sig) {
+			return k, true
+		}
+	}
+	return Key{}, false
+}
+
+// checkRequest reads a request plaintext strictly and checks its shape:
+// version 1, valid choices, and a revision's fields only together.
+func checkRequest(request []byte) (Request, bool) {
+	var rq Request
+	if err := strictUnmarshal(request, requestShape, &rq); err != nil || rq.V != 1 ||
+		ValidateChoices(rq.Choices) != nil {
+		return Request{}, false
+	}
+	if rq.Rev != 0 && (rq.Rev < 2 || rq.InReplyTo == "" || rq.RevisedAt == "") {
+		return Request{}, false
+	}
+	if rq.Rev == 0 && (rq.InReplyTo != "" || rq.RevisedAt != "") {
+		return Request{}, false
+	}
+	return rq, true
+}
+
+// CheckQuestion verifies a signed question against the exact request
+// plaintext it names and the phone keys this machine trusts.
+func CheckQuestion(statement, signature string, request []byte, keys []Key) (Question, Key, Reason) {
+	signer, ok := signerOf(QuestionPrefix, statement, signature, keys)
+	if !ok {
+		return Question{}, Key{}, BadSignature
+	}
+	var q Question
+	if err := strictUnmarshal([]byte(statement), questionShape, &q); err != nil || q.V != 1 || q.Text == "" {
+		return Question{}, Key{}, Malformed
+	}
+	if q.Approver.SignKey != signer.SignKey {
+		return Question{}, Key{}, BadSignature
+	}
+	if q.RequestHash != Hash(request) {
+		return Question{}, Key{}, WrongRequestHash
+	}
+	rq, ok := checkRequest(request)
+	if !ok {
+		return Question{}, Key{}, MalformedRequest
+	}
+	if q.RequestID != rq.RequestID || q.ExpiresAt != rq.ExpiresAt {
+		return Question{}, Key{}, WrongRequest
+	}
+	if q.Asker != rq.Asker {
+		return Question{}, Key{}, WrongAsker
+	}
+	signedAt, err1 := time.Parse(time.RFC3339, q.SignedAt)
+	expiresAt, err2 := time.Parse(time.RFC3339, q.ExpiresAt)
+	if err1 != nil || err2 != nil {
+		return Question{}, Key{}, Malformed
+	}
+	if signedAt.After(expiresAt) {
+		return Question{}, Key{}, SignedAfter
+	}
+	return q, signer, ""
 }
 
 // Seal encrypts plain to every key's age recipient, ASCII-armored.
@@ -241,19 +348,7 @@ const (
 // the key that signed it. It does not judge whether the request is still
 // open or whether the asker is this client: that is the caller's.
 func Check(statement, signature string, request []byte, keys []Key) (Statement, Key, Reason) {
-	sig, err := b64.DecodeString(signature)
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return Statement{}, Key{}, BadSignature
-	}
-	msg := append([]byte(SigningPrefix), statement...)
-	var signer Key
-	found := false
-	for _, k := range keys {
-		if ed25519.Verify(k.pub, msg, sig) {
-			signer, found = k, true
-			break
-		}
-	}
+	signer, found := signerOf(SigningPrefix, statement, signature, keys)
 	if !found {
 		return Statement{}, Key{}, BadSignature
 	}
@@ -267,8 +362,8 @@ func Check(statement, signature string, request []byte, keys []Key) (Statement, 
 	if st.RequestHash != Hash(request) {
 		return Statement{}, Key{}, WrongRequestHash
 	}
-	var rq Request
-	if err := strictUnmarshal(request, requestShape, &rq); err != nil || rq.V != 1 || ValidateChoices(rq.Choices) != nil {
+	rq, ok := checkRequest(request)
+	if !ok {
 		return Statement{}, Key{}, MalformedRequest
 	}
 	if st.RequestID != rq.RequestID || st.ExpiresAt != rq.ExpiresAt {
@@ -277,7 +372,13 @@ func Check(statement, signature string, request []byte, keys []Key) (Statement, 
 	if st.Asker != rq.Asker {
 		return Statement{}, Key{}, WrongAsker
 	}
-	if st.Answer == "text" {
+	if st.Answer == Declined {
+		// Offered by the phone where the request allows it, with an
+		// optional reason (revision 4).
+		if !rq.Decline {
+			return Statement{}, Key{}, NotOffered
+		}
+	} else if st.Answer == "text" {
 		if st.Text == "" {
 			return Statement{}, Key{}, NotOffered
 		}
@@ -312,6 +413,8 @@ func ValidateChoices(choices []string) error {
 			return fmt.Errorf("an empty choice")
 		case c == "text":
 			return fmt.Errorf(`"text" cannot be a choice: it names a free-text answer`)
+		case c == Declined:
+			return fmt.Errorf(`"declined" cannot be a choice: the person can always decline`)
 		case utf8.RuneCountInString(c) > MaxChoiceLength:
 			return fmt.Errorf("choice %q is longer than %d characters", c, MaxChoiceLength)
 		case strings.IndexFunc(c, unprintable) >= 0:
@@ -331,6 +434,12 @@ func ValidateChoices(choices []string) error {
 // or the agent's own), with the person's comment beside it if they gave one,
 // or the person's free text in quotes.
 func AnswerText(st Statement) string {
+	if st.Answer == Declined {
+		if st.Text != "" {
+			return fmt.Sprintf("DECLINED, reason: %q", st.Text)
+		}
+		return "DECLINED"
+	}
 	if st.Answer == "text" {
 		return fmt.Sprintf("free text: %q", st.Text)
 	}
@@ -374,6 +483,13 @@ func ParseRequest(plain []byte) (Request, error) {
 	var r Request
 	err := strictUnmarshal(plain, requestShape, &r)
 	return r, err
+}
+
+// ParseQuestion reads a question statement strictly.
+func ParseQuestion(statement string) (Question, error) {
+	var q Question
+	err := strictUnmarshal([]byte(statement), questionShape, &q)
+	return q, err
 }
 
 // ParseStatement reads a statement strictly.

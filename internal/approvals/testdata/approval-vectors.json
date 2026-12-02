@@ -99,5 +99,53 @@
       "signature": "vr76JntNejRvjPbCkrtCy8KjPIWKJun2qZ3EX6t-Qt5fP5ax1Vn_vMpbwM58nuJ9O9t-bDDqS4ncGY7jfgHABA",
       "reason": "wrong_request"
     }
-  ]
+  ],
+  "revision4": {
+    "note": "Revision 4: answers sign with \"chat-relay-approval v1\\n\", questions with \"chat-relay-approval-question v1\\n\"; inReplyTo = base64url SHA-256 of the question statement string.",
+    "declinable": {
+      "exact": "{\"actors\":[\"finance\"],\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"choices\":[\"yes\",\"no\"],\"createdAt\":\"2026-11-23T07:00:00Z\",\"decline\":true,\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestId\":\"req-0001\",\"text\":\"Delete invoice **844** (Hetzner, 27.82 EUR)? <b>&amp;</b> next line 👍\",\"v\":1}",
+      "hash": "aB9pE5k8L_7Rzo20m6JylCa8SdqR-O3gOG-fKkbYVSs"
+    },
+    "decline": {
+      "statement": "{\"answer\":\"declined\",\"approver\":{\"label\":\"Test-Phone\",\"signKey\":\"ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\"},\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestHash\":\"aB9pE5k8L_7Rzo20m6JylCa8SdqR-O3gOG-fKkbYVSs\",\"requestId\":\"req-0001\",\"signedAt\":\"2026-11-23T07:02:00Z\",\"text\":\"Outdated, the invoice was paid.\",\"v\":1}",
+      "signature": "6J6BrWAJPjNptvZKz7rP-ruDNrg4E4DlEjArD8BqyZyAv9AN80yYyX8JQOHRZSG0FUvZkyxcq5Lfs5BVKfGoDw"
+    },
+    "question": {
+      "statement": "{\"approver\":{\"label\":\"Test-Phone\",\"signKey\":\"ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\"},\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestHash\":\"aB9pE5k8L_7Rzo20m6JylCa8SdqR-O3gOG-fKkbYVSs\",\"requestId\":\"req-0001\",\"signedAt\":\"2026-11-23T07:01:00Z\",\"text\":\"Which account is it paid from?\",\"v\":1}",
+      "signature": "39rKSv4j_AtuM1TGtNf0GvRIZK_h5H74mBMBEoj9VMBN8JmOnobls0Bxt6nrXqN0XaZbXjXr17Frrn8x9jz3Cw",
+      "statementHash": "nDqfWICxWgTliYhdk80AQvoD-n737OPP9MQvaNqUVwc",
+      "signedBytesBase64url": "Y2hhdC1yZWxheS1hcHByb3ZhbC1xdWVzdGlvbiB2MQp7ImFwcHJvdmVyIjp7ImxhYmVsIjoiVGVzdC1QaG9uZSIsInNpZ25LZXkiOiJlYlZXTG9fbVZQbEFlTEVTNkttTHA1QWZoVHJtbGI3WDRPT1JDNjBFbG1RIn0sImFza2VyIjp7ImFnZVJlY2lwaWVudCI6ImFnZTE0enVsZnpoZnN0MjVrODYwZDJxa3lkdXUyODVhMDVhcjdlM3RsZXNhNDI5cWNsZDc3cXNzZjBmNjN0IiwibmFtZSI6ImZpbmFuY2UifSwiZXhwaXJlc0F0IjoiMjAyNi0xMS0yM1QwODowMDowMFoiLCJyZXF1ZXN0SGFzaCI6ImFCOXBFNWs4TF83UnpvMjBtNkp5bENhOFNkcVItTzNnT0ctZktrYllWU3MiLCJyZXF1ZXN0SWQiOiJyZXEtMDAwMSIsInNpZ25lZEF0IjoiMjAyNi0xMS0yM1QwNzowMTowMFoiLCJ0ZXh0IjoiV2hpY2ggYWNjb3VudCBpcyBpdCBwYWlkIGZyb20_IiwidiI6MX0"
+    },
+    "revised": {
+      "exact": "{\"actors\":[\"finance\"],\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"choices\":[\"yes\",\"no\"],\"createdAt\":\"2026-11-23T07:00:00Z\",\"decline\":true,\"expiresAt\":\"2026-11-23T08:00:00Z\",\"inReplyTo\":\"nDqfWICxWgTliYhdk80AQvoD-n737OPP9MQvaNqUVwc\",\"requestId\":\"req-0001\",\"rev\":2,\"revisedAt\":\"2026-11-23T07:01:30Z\",\"text\":\"Delete invoice **844** (Hetzner, 27.82 EUR, paid from the Sparkasse account)?\",\"v\":1}",
+      "hash": "d2AjflYTj-Mb5XCi9eFs8B4Fg6As7MfkAO3gNVHFsQs"
+    },
+    "answerToRevised": {
+      "statement": "{\"answer\":\"yes\",\"approver\":{\"label\":\"Test-Phone\",\"signKey\":\"ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\"},\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestHash\":\"d2AjflYTj-Mb5XCi9eFs8B4Fg6As7MfkAO3gNVHFsQs\",\"requestId\":\"req-0001\",\"signedAt\":\"2026-11-23T07:02:30Z\",\"v\":1}",
+      "signature": "p_2eHZPnNb7YYWT4oyV1QHjuQLg5geYC-mMBeNyqlDvSZ1MKRVcnErEA4k5E7tATESWRB0FkuHVL6SeBfIfLAg"
+    },
+    "negatives": [
+      {
+        "case": "a question checked as an answer",
+        "request": "declinable",
+        "statement": "{\"approver\":{\"label\":\"Test-Phone\",\"signKey\":\"ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\"},\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestHash\":\"aB9pE5k8L_7Rzo20m6JylCa8SdqR-O3gOG-fKkbYVSs\",\"requestId\":\"req-0001\",\"signedAt\":\"2026-11-23T07:01:00Z\",\"text\":\"Which account is it paid from?\",\"v\":1}",
+        "signature": "39rKSv4j_AtuM1TGtNf0GvRIZK_h5H74mBMBEoj9VMBN8JmOnobls0Bxt6nrXqN0XaZbXjXr17Frrn8x9jz3Cw",
+        "reason": "bad_signature"
+      },
+      {
+        "case": "decline on a request without decline",
+        "request": "base",
+        "statement": "{\"answer\":\"declined\",\"approver\":{\"label\":\"Test-Phone\",\"signKey\":\"ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\"},\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestHash\":\"aB9pE5k8L_7Rzo20m6JylCa8SdqR-O3gOG-fKkbYVSs\",\"requestId\":\"req-0001\",\"signedAt\":\"2026-11-23T07:02:00Z\",\"text\":\"Outdated, the invoice was paid.\",\"v\":1}",
+        "signature": "6J6BrWAJPjNptvZKz7rP-ruDNrg4E4DlEjArD8BqyZyAv9AN80yYyX8JQOHRZSG0FUvZkyxcq5Lfs5BVKfGoDw",
+        "reason": "wrong_request_hash"
+      },
+      {
+        "case": "answer to the earlier version after a revision",
+        "request": "revised",
+        "statement": "{\"answer\":\"yes\",\"approver\":{\"label\":\"Test-Phone\",\"signKey\":\"ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ\"},\"asker\":{\"ageRecipient\":\"age14zulfzhfst25k860d2qkyduu285a05ar7e3tlesa429qcld77qssf0f63t\",\"name\":\"finance\"},\"expiresAt\":\"2026-11-23T08:00:00Z\",\"requestHash\":\"aB9pE5k8L_7Rzo20m6JylCa8SdqR-O3gOG-fKkbYVSs\",\"requestId\":\"req-0001\",\"signedAt\":\"2026-11-23T07:02:30Z\",\"v\":1}",
+        "signature": "Ckp-dzQLngNx2EDe7w-kYO-JKpO1C7GPt1miv23kYaMm1UV8J4f00IvCLWoh3u5OV6UjfyID5vWPyWZYp-JbBA",
+        "reason": "wrong_request_hash"
+      }
+    ]
+  }
 }
