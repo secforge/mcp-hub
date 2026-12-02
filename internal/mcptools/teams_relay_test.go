@@ -5733,6 +5733,13 @@ func TestEarlierHistoryIsRecordedOnceAcrossReconnects(t *testing.T) {
 					if err := conn.ReadJSON(&m); err != nil {
 						return
 					}
+					// One message in the earlier history, none since.
+					if m.At != "" && pastGapEnd(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), m.At) {
+						conn.WriteJSON(wire.Msg{Type: wire.TypeMsg, PeerID: "550e8400-e29b-41d4-a716-446655440077",
+							Name: "office", Text: "an old message", Historical: true,
+							TS: "2026-09-01T09:00:00Z", Cursor: "c-old", Answers: &wire.Anchor{At: m.At}})
+						continue
+					}
 					conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
 				}
 			}))
@@ -5778,6 +5785,77 @@ func TestEarlierHistoryIsRecordedOnceAcrossReconnects(t *testing.T) {
 			s.mu.Unlock()
 			if gaps := getCatchUpGaps(id); len(gaps) != want {
 				t.Fatalf("gaps on record: %d, want %d: %+v", len(gaps), want, gaps)
+			}
+		})
+	}
+}
+
+// A conversation without a read position in which nothing was posted
+// before the seek records no gap: the server is asked, and joins and
+// leaves not asked for do not count.
+func TestAQuietConversationRecordsNoGap(t *testing.T) {
+	for _, joins := range []int{0, 3} {
+		t.Run(fmt.Sprintf("joins=%d", joins), func(t *testing.T) {
+			t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+			upgrader := websocket.Upgrader{}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
+					ServerVersion: wire.ProtocolVersion})
+				for {
+					var m wire.MessageAfter
+					if err := conn.ReadJSON(&m); err != nil {
+						return
+					}
+					n := 0
+					if m.Cursor != "" {
+						fmt.Sscanf(m.Cursor, "j%d", &n)
+						n++
+					} else if pastGapEnd(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano), m.At) {
+						n = 1
+					} else {
+						n = joins + 1
+					}
+					if n >= 1 && n <= joins {
+						conn.WriteJSON(wire.Msg{Type: wire.TypeMsg, PeerID: "550e8400-e29b-41d4-a716-446655440077",
+							Name: "office", Text: "office joined", Historical: true,
+							Presence: &wire.Presence{Event: "joined", Members: []wire.PresenceMember{{PeerID: "550e8400-e29b-41d4-a716-446655440077", Name: "office"}}},
+							TS:       fmt.Sprintf("2026-09-01T09:00:%02dZ", n), Cursor: fmt.Sprintf("j%d", n),
+							Answers: &wire.Anchor{At: m.At, Cursor: m.Cursor}})
+						continue
+					}
+					conn.WriteJSON(wire.NewNoMoreMessages(wire.Anchor{At: m.At, Cursor: m.Cursor}))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#the-link-secret"
+			ctx := context.Background()
+			hub := NewHub()
+			connReq := mcp.CallToolRequest{}
+			connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+			if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+				t.Fatalf("connect: %v %s", err, textOf(res))
+			}
+			defer hub.handleDisconnect(ctx, connReqFor(testConn))
+			res, err := hub.handleCatchUp(ctx, connReqFor(testConn))
+			text := textOf(res)
+			if err != nil || res.IsError || strings.Contains(text, "recorded as a gap") ||
+				!strings.Contains(text, "no gap is recorded") {
+				t.Fatalf("catch-up: %v %s", err, text)
+			}
+			s, _ := hub.session(testConn)
+			s.mu.Lock()
+			id := s.catchUpID
+			s.mu.Unlock()
+			if gaps := getCatchUpGaps(id); len(gaps) != 0 {
+				t.Fatalf("gaps recorded: %+v", gaps)
+			}
+			if coveredUntil(id) == "" {
+				t.Fatal("the empty range is not on record as read")
 			}
 		})
 	}

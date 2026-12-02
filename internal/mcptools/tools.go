@@ -2190,6 +2190,7 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 	addTool(renameTool(), h.handleRename)
 	addTool(approvalRequestTool(), h.handleApprovalRequest)
 	addTool(approvalWithdrawTool(), h.handleApprovalWithdraw)
+	addTool(approvalReviseTool(), h.handleApprovalRevise)
 	addTool(approvalsTool(), h.handleApprovals)
 	addTool(approvalVerifyTool(), h.handleApprovalVerify)
 	addTool(
@@ -5737,6 +5738,10 @@ func (s *session) recordEarlierHistory(conn *hubconn.Conn, seekAt string) (strin
 		}
 		from = covered
 	}
+	if s.rangeIsEmpty(conn, from, seekAt) {
+		markReadThrough(id, mustParseTime(seekAt))
+		return fmt.Sprintf("Nothing was posted between %s and %s, so no gap is recorded.", from, seekAt), false
+	}
 	setCatchUpGapFromAt(id, from, seekAt)
 	if from != historyStart {
 		return fmt.Sprintf("What lies between %s and %s has never been read here: it is recorded "+
@@ -5746,6 +5751,45 @@ func (s *session) recordEarlierHistory(conn *hubconn.Conn, seekAt string) (strin
 	return fmt.Sprintf("Everything before %s is this conversation's earlier history, which this "+
 		"connection has never read: it is recorded as a gap, and hub_catch_up(gap: true) "+
 		"retrieves it (hub_catch_up(discardGap: true) writes it off if it does not matter).", seekAt), true
+}
+
+// rangeIsEmpty asks the server whether anything the reader would be shown
+// lies at or after from and before to: joins and leaves not asked for do
+// not count. False when the server does not answer plainly, so a range is
+// only left unrecorded when it is known to hold nothing.
+func (s *session) rangeIsEmpty(conn *hubconn.Conn, from, to string) bool {
+	wantPresence := s.wantsPresence()
+	anchor := wire.Anchor{At: from}
+	for i := 0; i < gapPresenceSkipLimit; i++ {
+		ev, ok, err := conn.RequestMessageAfterAwaiting(anchor)
+		if err != nil || !ok {
+			return false
+		}
+		switch ev.Kind {
+		case "noMoreMessages":
+			return true
+		case "msg", "messageEdited", "messageDeleted":
+			if pastGapEnd(ev.TS, to) {
+				return true
+			}
+			if wantPresence || !isPresenceNotice(ev) || ev.Cursor == "" {
+				return false
+			}
+			anchor = wire.Anchor{Cursor: ev.Cursor}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// mustParseTime is an RFC 3339 time this client wrote itself; now when it
+// does not parse.
+func mustParseTime(ts string) time.Time {
+	if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
+		return t
+	}
+	return time.Now()
 }
 
 // coveredUntil is the latest time id's record accounts for: where a walk
