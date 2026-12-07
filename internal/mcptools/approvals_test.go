@@ -35,8 +35,10 @@ const (
 type approvalServer struct {
 	srv      *httptest.Server
 	features map[string]json.RawMessage
-	refuse   string
-	answer   func(rq approvals.Request, plain []byte) []approvals.Signed
+	// name is the display name the server reports at join.
+	name   string
+	refuse string
+	answer func(rq approvals.Request, plain []byte) []approvals.Signed
 	// question, when set, is asked before any answer: the phone answers
 	// only the revision that replies to it.
 	question func(rq approvals.Request, plain []byte) approvals.Signed
@@ -86,7 +88,7 @@ func (as *approvalServer) hub(w http.ResponseWriter, r *http.Request) {
 	}
 	defer conn.Close()
 	conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
-		ServerVersion: wire.ProtocolVersion, CanSend: true, Features: as.features})
+		Name: as.name, ServerVersion: wire.ProtocolVersion, CanSend: true, Features: as.features})
 	phone, _ := age.ParseX25519Identity(phoneIdentity)
 	for {
 		var f map[string]any
@@ -498,5 +500,45 @@ func TestOwnChoicesAndAComment(t *testing.T) {
 		"text": "Wann?", "choices": []any{"heute", "text"}})
 	if !res.IsError || !strings.Contains(textOf(res), `"text" cannot be a choice`) {
 		t.Fatalf("bad choices: %s", textOf(res))
+	}
+}
+
+// A client is known in a conversation by its display name there, which
+// can differ from its project folder's name: it asks under that name, and
+// a proof naming either counts for it.
+func TestAnApprovalNamesTheAskerAsTheConversationKnowsIt(t *testing.T) {
+	as := newApprovalServer(t)
+	as.name = "website-vm5"
+	as.answer = func(rq approvals.Request, plain []byte) []approvals.Signed {
+		return []approvals.Signed{sign(statementFor(rq, plain, "yes", ""))}
+	}
+	h := connectApprovals(t, as)
+	folder := approvalAskerName()
+	proofFor := func(actors []string) string {
+		t.Helper()
+		res := fileCall(t, h.handleApprovalRequest, map[string]any{"connection": testConn,
+			"approver": "steffen", "text": "Post it", "actors": actors})
+		if res.IsError {
+			t.Fatalf("request: %s", textOf(res))
+		}
+		id := requestIDIn.FindStringSubmatch(textOf(res))[1]
+		received(t, h, "request "+id+": steffen")
+		res = fileCall(t, h.handleApprovals, map[string]any{"requestId": id})
+		proof := regexp.MustCompile(`(?m)^(\{"request".*\})$`).FindStringSubmatch(textOf(res))
+		if proof == nil {
+			t.Fatalf("approvals: %s", textOf(res))
+		}
+		return proof[1]
+	}
+	for _, actors := range [][]string{{"website-vm5"}, {folder}} {
+		res := fileCall(t, h.handleApprovalVerify, map[string]any{"proof": proofFor(actors)})
+		if res.IsError || !strings.Contains(textOf(res), "Asked by: website-vm5") {
+			t.Fatalf("actors %v: %s", actors, textOf(res))
+		}
+	}
+	res := fileCall(t, h.handleApprovalVerify, map[string]any{"proof": proofFor([]string{"website" + "-vm2"})})
+	if !res.IsError || !strings.Contains(textOf(res), "NOT FOR YOU") ||
+		!strings.Contains(textOf(res), `"website-vm5"`) || !strings.Contains(textOf(res), `"`+folder+`"`) {
+		t.Fatalf("other actor: %s", textOf(res))
 	}
 }

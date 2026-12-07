@@ -26,13 +26,42 @@ var approvalNow = time.Now
 
 func approvalProject() string { return connstore.CurrentProject() }
 
-// approvalAskerName is how this client names itself in a request: the
-// project folder's name, the same default as a display name.
+// approvalAskerName is how this client names itself where no connection
+// is involved: the project folder's name, the same default as a display
+// name.
 func approvalAskerName() string {
 	if n := defaultDisplayName(approvalProject()); n != "" {
 		return n
 	}
 	return "mcp-hub"
+}
+
+// askerName is how this client names itself in a request asked on conn:
+// its display name there, the name the others in that conversation know
+// it by, else the project folder's name.
+func askerName(conn *hubconn.Conn) string {
+	if n := conn.Name(); n != "" {
+		return n
+	}
+	return approvalAskerName()
+}
+
+// ownNames is every name this client goes by: the project folder's name
+// and its display name on each open connection, without repeats.
+func (h *Hub) ownNames() []string {
+	names := []string{approvalAskerName()}
+	h.mu.Lock()
+	sessions := make([]*session, 0, len(h.sessions))
+	for _, s := range h.sessions {
+		sessions = append(sessions, s)
+	}
+	h.mu.Unlock()
+	for _, s := range sessions {
+		if conn, _ := s.activeConn(); conn != nil && conn.Name() != "" && !slices.Contains(names, conn.Name()) {
+			names = append(names, conn.Name())
+		}
+	}
+	return names
 }
 
 func approvalRequestTool() mcp.Tool {
@@ -62,7 +91,8 @@ func approvalRequestTool() mcp.Tool {
 				"(7 days)")),
 		mcp.WithArray("actors", mcp.WithStringItems(), mcp.Description(
 			"Optional: the names of the agents allowed to act on this approval when it is passed on "+
-				"as a proof. Leave out for any agent that trusts the same approver")),
+				"as a proof: each agent's display name, as hub_peers() shows it, or its project "+
+				"folder's name. Leave out for any agent that trusts the same approver")),
 		mcp.WithArray("choices", mcp.WithStringItems(), mcp.Description(
 			"Optional: the answers offered as buttons, 1 to 8 distinct, each at most 60 characters, "+
 				"never \"text\" — e.g. [\"today\", \"tomorrow\", \"next week\"]. Default: yes and no. The "+
@@ -189,7 +219,7 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 			return err
 		}
 		plain, err := approvals.Request{Actors: actors,
-			Asker: approvals.Asker{AgeRecipient: identity.Recipient().String(), Name: approvalAskerName()},
+			Asker: approvals.Asker{AgeRecipient: identity.Recipient().String(), Name: askerName(conn)},
 			// Comments: this client reports a comment beside a choice (AnswerText),
 			// so the phone may attach one (revision 3).
 			// Decline: this client reports a declined answer (revision 4).
@@ -358,8 +388,9 @@ func (h *Hub) handleApprovals(ctx context.Context, req mcp.CallToolRequest) (*mc
 		fmt.Fprintf(&b, "\nNo approvers: there are no key files in %s. A key line is copied by hand "+
 			"from the person's phone into <name>.keys there, one line per phone.", approvals.ApproversDir())
 	} else {
-		fmt.Fprintf(&b, "\nApprovers (key files in %s): %s. This client asks as %q.",
-			approvals.ApproversDir(), strings.Join(names, ", "), approvalAskerName())
+		fmt.Fprintf(&b, "\nApprovers (key files in %s): %s. This client asks under its display name "+
+			"on the connection it asks on, and a proof naming actors counts here for any of %s.",
+			approvals.ApproversDir(), strings.Join(names, ", "), quotedList(h.ownNames()))
 	}
 	return mcp.NewToolResultText(b.String()), nil
 }
@@ -436,10 +467,11 @@ func (h *Hub) handleApprovalVerify(ctx context.Context, req mcp.CallToolRequest)
 		return mcp.NewToolResultError(fmt.Sprintf("NOT VALID ANY MORE: the request expired at %s. "+
 			"Do not act on it", st.ExpiresAt)), nil
 	}
-	me := approvalAskerName()
-	if len(rq.Actors) > 0 && !slices.Contains(rq.Actors, me) {
+	me := h.ownNames()
+	if len(rq.Actors) > 0 && !slices.ContainsFunc(rq.Actors, func(a string) bool { return slices.Contains(me, a) }) {
 		return mcp.NewToolResultError(fmt.Sprintf("NOT FOR YOU: the request names %s as allowed to "+
-			"act on it, and this client is %q. Do not act on it", strings.Join(rq.Actors, ", "), me)), nil
+			"act on it, and this client goes by %s. Do not act on it", strings.Join(rq.Actors, ", "),
+			quotedList(me))), nil
 	}
 	var usedAt string
 	err = approvals.Update(approvalProject(), now, func(s *approvals.State) error {
@@ -470,14 +502,19 @@ func (h *Hub) handleApprovalVerify(ctx context.Context, req mcp.CallToolRequest)
 // offeredText is a request's choices as the verifier reads them, each
 // quoted so none can pass for another or for a line of its own.
 func offeredText(rq approvals.Request) string {
-	quoted := make([]string, len(rq.Choices))
-	for i, c := range rq.Choices {
-		quoted[i] = fmt.Sprintf("%q", c)
-	}
 	if rq.Decline {
-		return strings.Join(quoted, ", ") + ", free text, or a decline"
+		return quotedList(rq.Choices) + ", free text, or a decline"
 	}
-	return strings.Join(quoted, ", ") + ", or free text"
+	return quotedList(rq.Choices) + ", or free text"
+}
+
+// quotedList is names, each quoted, joined by commas.
+func quotedList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = fmt.Sprintf("%q", n)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func expired(at string, now time.Time) bool {

@@ -1257,7 +1257,7 @@ An agent asks a PERSON for approval. The person answers on a paired phone, and t
   - it was signed and arrived before expiry.
   
   The first valid answer wins. A different later one is reported as a conflict. A comment is reported with its choice (`"morgen", comment: "…"`), never dropped.
-- **Proofs.** A proof `{request, statement, signature}` passes an answer on, with the strings exact. A receiving client checks it against its own key files, the expiry and `actors`, and accepts each request id only once.
+- **Proofs.** A proof `{request, statement, signature}` passes an answer on, with the strings exact. A receiving client checks it against its own key files, the expiry and `actors`, and accepts each request id only once. `asker.name` is the asking client's display name on the connection it asks on; an entry in `actors` matches a client by its display name on any open connection or by its project folder's name.
 - **The reference client** (`internal/approvals`) offers five tools:
   - `hub_approval_request`, `hub_approval_withdraw`, `hub_approval_revise` (answers a question), `hub_approvals` (state and proofs) and `hub_approval_verify`.
   - An answer is delivered as a notice: `APPROVAL ANSWERED`, `APPROVAL DECLINED`, `INVALID APPROVAL ANSWER`, `CONFLICTING APPROVAL ANSWER` or `APPROVAL CLOSED`; a question as `QUESTION from …` or `INVALID QUESTION`.
