@@ -3078,10 +3078,11 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	moving := moveRequest{from: target, display: name, ageKey: agePublicKey,
 		echoes: req.GetBool("ownEchoes", false), presence: req.GetBool("presence", false)}
 	if stored.MovedTo != nil {
-		if keyFileArg != "" {
+		if keyFileArg != "" && !h.movedKeyFile(stored, target.Project, keyFileArg) {
 			return mcp.NewToolResultError("this link has moved into this client's agent connection, " +
-				"which keeps the conversation's key file from before. Nothing was connected; connect " +
-				"again without keyFile, and use hub_set_key to give the conversation a different key."), nil
+				"where its conversation keeps the key file it had, and this is a different one. " +
+				"Nothing was connected; connect again without keyFile, and use hub_set_key to give " +
+				"the conversation a different key."), nil
 		}
 		return h.connectMoved(s, stored, moving), nil
 	}

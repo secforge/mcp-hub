@@ -15,10 +15,12 @@ func runMoveLinks(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dryRun := fs.Bool("dry-run", false, "list the links that would be moved, and dial nothing")
 	match := fs.String("match", "", "only links containing this text, e.g. a server's host name")
+	forgetDead := fs.Bool("forget-dead", false, "delete the stored entry of a link its server refuses "+
+		"for good (expired, revoked, removed, or its session gone)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if failed := mcptools.MoveStoredLinks(stdout, *match, *dryRun); failed > 0 {
+	if failed := mcptools.MoveStoredLinks(stdout, *match, *dryRun, *forgetDead); failed > 0 {
 		fmt.Fprintf(stderr, "%d link(s) were not moved\n", failed)
 		return 1
 	}

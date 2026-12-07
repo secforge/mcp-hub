@@ -383,7 +383,8 @@ mcp-hub-client move-links             # move them
 It works through every project scope stored on the machine, so it runs once
 per machine. A link a running client holds is left to that client, which
 moves it on its next connect. `--match TEXT` limits the run to links
-containing TEXT.
+containing TEXT. `--forget-dead` deletes the stored entry of a link its
+server refuses for good (expired, revoked, removed, or its session gone).
 
 == Sending from a script
 

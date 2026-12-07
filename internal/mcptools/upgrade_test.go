@@ -35,6 +35,8 @@ type upgradeServer struct {
 	// agentURL, when set, is the agent address offered in place of the
 	// fake agent's own.
 	agentURL string
+	// dead holds link tokens the server refuses for good, with 403.
+	dead map[string]bool
 	// sameConv maps a link token to another token whose conversation it
 	// is: its move answers "duplicate".
 	sameConv map[string]string
@@ -42,7 +44,7 @@ type upgradeServer struct {
 
 func newUpgradeServer(t *testing.T) *upgradeServer {
 	us := &upgradeServer{t: t, agent: agenttest.New(t), commits: map[string]string{},
-		moved: map[string]bool{}, sameConv: map[string]string{}}
+		moved: map[string]bool{}, sameConv: map[string]string{}, dead: map[string]bool{}}
 	// The agent is served on the links' own origin, as a server does.
 	mux := http.NewServeMux()
 	mux.Handle("/agent/join", us.agent.Handler())
@@ -70,7 +72,12 @@ func (us *upgradeServer) serve(w http.ResponseWriter, r *http.Request) {
 	us.mu.Lock()
 	us.headers = append(us.headers, r.Header.Clone())
 	moved := us.moved[token]
+	dead := us.dead[token]
 	us.mu.Unlock()
+	if dead {
+		http.Error(w, "this agent was removed from the session", http.StatusForbidden)
+		return
+	}
 	ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -442,7 +449,7 @@ func TestStoredLinksMoveWithoutASession(t *testing.T) {
 	elsewhere := store(other, "ops", "ops", false)
 
 	var dry strings.Builder
-	if failed := MoveStoredLinks(&dry, "", true); failed != 0 || !strings.Contains(dry.String(), `"dev"`) ||
+	if failed := MoveStoredLinks(&dry, "", true, false); failed != 0 || !strings.Contains(dry.String(), `"dev"`) ||
 		!strings.Contains(dry.String(), "held by a running client") || strings.Contains(dry.String(), "secret") {
 		t.Fatalf("dry run (%d):\n%s", failed, dry.String())
 	}
@@ -451,7 +458,7 @@ func TestStoredLinksMoveWithoutASession(t *testing.T) {
 	}
 
 	var out strings.Builder
-	if failed := MoveStoredLinks(&out, "", false); failed != 0 {
+	if failed := MoveStoredLinks(&out, "", false, false); failed != 0 {
 		t.Fatalf("move (%d):\n%s", failed, out.String())
 	}
 	t.Logf("\n%s", out.String())
@@ -468,5 +475,62 @@ func TestStoredLinksMoveWithoutASession(t *testing.T) {
 			"ws"+strings.TrimPrefix(us.srv.URL, "http")+"/agent/join"); !ok || e.Connected {
 			t.Fatalf("%s: agent found=%t connected=%t", p, ok, e.Connected)
 		}
+	}
+}
+
+func TestAMovedLinkTakesTheKeyFileItsConversationKeeps(t *testing.T) {
+	project := upgradeScope(t)
+	from := connstore.Target{Project: project, Link: "wss://relay.example/hub/join#s"}
+	agent := connstore.Target{Project: project, Link: "wss://relay.example/agent/join#T"}
+	key := t.TempDir() + "/conv.key"
+	if _, _, err := connstore.Move(from, agent, "ag_s", connstore.Entry{KeyFile: key, LocalName: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	stored, _, _ := connstore.Get(from)
+	h := NewHub()
+	if !h.movedKeyFile(stored, project, key) {
+		t.Fatal("the conversation's own key file was refused")
+	}
+	if h.movedKeyFile(stored, project, t.TempDir()+"/other.key") {
+		t.Fatal("another key file was taken")
+	}
+	text, ok := connectLinkKey(t, h, "s", from.Link, t.TempDir()+"/other.key")
+	if ok || !strings.Contains(text, "different one") {
+		t.Fatalf("connect with another key: %s", text)
+	}
+}
+
+func connectLinkKey(t *testing.T, h *Hub, as, link, keyFile string) (string, bool) {
+	t.Helper()
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"as": as, "link": link, "keyFile": keyFile}
+	res, err := h.handleConnect(context.Background(), req)
+	if err != nil {
+		t.Fatalf("connect %s: %v", as, err)
+	}
+	return textOf(res), !res.IsError
+}
+
+func TestDeadLinksAreForgottenAndOnlyThey(t *testing.T) {
+	project := upgradeScope(t)
+	us := newUpgradeServer(t)
+	us.dead["gone"] = true
+	store := func(token string) connstore.Target {
+		target := connstore.Target{Project: project, Link: us.link(token)}
+		if err := connstore.Upsert(target, connstore.Entry{ReconnectSecret: "s-" + token, LocalName: token}); err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+	gone, dev := store("gone"), store("dev")
+	var out strings.Builder
+	if failed := MoveStoredLinks(&out, "", false, true); failed != 0 {
+		t.Fatalf("failed %d:\n%s", failed, out.String())
+	}
+	if _, ok, _ := connstore.Get(gone); ok || !strings.Contains(out.String(), "FORGOTTEN") {
+		t.Fatalf("the dead link stayed:\n%s", out.String())
+	}
+	if e, ok, _ := connstore.Get(dev); !ok || e.MovedTo == nil {
+		t.Fatalf("the live link did not move:\n%s", out.String())
 	}
 }

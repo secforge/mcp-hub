@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/secforge/mcp-hub/internal/connstore"
+	"github.com/secforge/mcp-hub/internal/hubconn"
 )
 
 // MoveStoredLinks moves every stored link of every project scope on this
@@ -17,9 +19,12 @@ import (
 // is left to that client: dialling it here would take its identity from
 // under it. match, when not empty, limits the run to links containing it.
 // With dryRun nothing is dialled; the links that would be are listed.
+// With forgetDead, a link that could not be moved and that its server
+// refuses for good (an expired or revoked link, a removed identity, a
+// session that is gone) is deleted from the store.
 // It returns how many links could not be moved for a reason other than
-// the server not offering it.
-func MoveStoredLinks(w io.Writer, match string, dryRun bool) int {
+// the server not offering it, not counting the ones forgotten.
+func MoveStoredLinks(w io.Writer, match string, dryRun, forgetDead bool) int {
 	projects, err := connstore.Projects()
 	if err != nil {
 		fmt.Fprintf(w, "the connection store could not be read: %v\n", err)
@@ -59,7 +64,7 @@ func MoveStoredLinks(w io.Writer, match string, dryRun bool) int {
 			}
 			continue
 		}
-		failed += moveProject(w, project, todo)
+		failed += moveProject(w, project, todo, forgetDead)
 	}
 	return failed
 }
@@ -67,7 +72,7 @@ func MoveStoredLinks(w io.Writer, match string, dryRun bool) int {
 // moveProject connects each of todo in project with hub_connect, which
 // moves it where its server offers that, and then disconnects everything
 // again.
-func moveProject(w io.Writer, project string, todo []connstore.ListedEntry) int {
+func moveProject(w io.Writer, project string, todo []connstore.ListedEntry, forgetDead bool) int {
 	h := NewHub()
 	defer func() {
 		for _, ag := range h.allAgents() {
@@ -98,6 +103,14 @@ func moveProject(w io.Writer, project string, todo []connstore.ListedEntry) int 
 			failed++
 		case strings.Contains(text, "MOVED"):
 			fmt.Fprintf(w, "%s: %s — moved\n", project, label(le))
+		case res.IsError && forgetDead && refusedForGood(le):
+			first, _, _ := strings.Cut(text, "\n")
+			if _, err := connstore.Delete(le.Target); err != nil {
+				fmt.Fprintf(w, "%s: %s — dead, but could not be forgotten: %v\n", project, label(le), err)
+				failed++
+				continue
+			}
+			fmt.Fprintf(w, "%s: %s — dead (%s), FORGOTTEN\n", project, label(le), first)
 		case res.IsError:
 			first, _, _ := strings.Cut(text, "\n")
 			fmt.Fprintf(w, "%s: %s — FAILED: %s\n", project, label(le), first)
@@ -112,6 +125,26 @@ func moveProject(w io.Writer, project string, todo []connstore.ListedEntry) int 
 		}
 	}
 	return failed
+}
+
+// refusedForGood dials le once more and reports whether its server
+// refuses it deliberately: the link's credential is not honoured, or the
+// server has no such link. Anything else — a network failure, a server
+// restarting — is no reason to forget it.
+func refusedForGood(le connstore.ListedEntry) bool {
+	conn, agent, err := hubconn.DialAny(le.Target.Link, hubconn.DialOptions{
+		ReconnectSecret: le.Entry.ReconnectSecret, AgentID: le.Entry.PeerID})
+	if err == nil {
+		if conn != nil {
+			conn.Close()
+		}
+		if agent != nil {
+			agent.Close()
+		}
+		return false
+	}
+	var refused *hubconn.HandshakeRefusedError
+	return errors.As(err, &refused) && refused.Deliberate()
 }
 
 // label names a stored link for a report without its credential.

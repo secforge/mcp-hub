@@ -503,3 +503,15 @@ func (h *Hub) movedAlreadyOpen(ctx context.Context, req mcp.CallToolRequest, as 
 	return mcp.NewToolResultText(movedNote(as, prev.agent.name, false) + "\n" + prev.agent.childLine(prev) +
 		fmt.Sprintf("\nIt is open already. Call hub_catch_up(connection: %q) before acting in it.", as))
 }
+
+// movedKeyFile reports whether keyFile is the key file the conversation a
+// link moved into keeps, so the same hub_connect as before still works.
+func (h *Hub) movedKeyFile(stored connstore.Entry, project, keyFile string) bool {
+	abs, err := filepath.Abs(keyFile)
+	if err != nil {
+		return false
+	}
+	agent := connstore.Target{Project: project, Link: stored.MovedTo.Agent}
+	e, ok, err := connstore.Get(connstore.AgentConvTarget(agent, stored.MovedTo.Conv))
+	return err == nil && ok && e.KeyFile == abs
+}
