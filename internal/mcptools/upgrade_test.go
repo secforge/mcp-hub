@@ -421,3 +421,52 @@ func TestAnAgentOnAnotherPortIsAnotherServer(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredLinksMoveWithoutASession(t *testing.T) {
+	project := upgradeScope(t)
+	us := newUpgradeServer(t)
+	other := connstore.NormalizeProject("/upgrade-test/other-" + strings.ReplaceAll(t.Name(), "/", "_"))
+	store := func(p, token, name string, held bool) connstore.Target {
+		target := connstore.Target{Project: p, Link: us.link(token)}
+		e := connstore.Entry{ReconnectSecret: "secret-" + token, LocalName: name, PeerID: agenttest.PeerFor("ag_" + token)}
+		if held {
+			e.Connected, e.Holder = true, selfHolder()
+		}
+		if err := connstore.Upsert(target, e); err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+	dev := store(project, "dev", "dev", false)
+	held := store(project, "held", "held", true)
+	elsewhere := store(other, "ops", "ops", false)
+
+	var dry strings.Builder
+	if failed := MoveStoredLinks(&dry, "", true); failed != 0 || !strings.Contains(dry.String(), `"dev"`) ||
+		!strings.Contains(dry.String(), "held by a running client") || strings.Contains(dry.String(), "secret") {
+		t.Fatalf("dry run (%d):\n%s", failed, dry.String())
+	}
+	if us.agent.Dials() != 0 {
+		t.Fatal("the dry run dialled")
+	}
+
+	var out strings.Builder
+	if failed := MoveStoredLinks(&out, "", false); failed != 0 {
+		t.Fatalf("move (%d):\n%s", failed, out.String())
+	}
+	t.Logf("\n%s", out.String())
+	for _, target := range []connstore.Target{dev, elsewhere} {
+		if e, _, _ := connstore.Get(target); e.MovedTo == nil {
+			t.Fatalf("%s did not move:\n%s", target.Link, out.String())
+		}
+	}
+	if e, _, _ := connstore.Get(held); e.MovedTo != nil {
+		t.Fatal("the held link was moved")
+	}
+	for _, p := range []string{project, other} {
+		if _, e, ok, _ := connstore.RealmAgent(p, "realm-1",
+			"ws"+strings.TrimPrefix(us.srv.URL, "http")+"/agent/join"); !ok || e.Connected {
+			t.Fatalf("%s: agent found=%t connected=%t", p, ok, e.Connected)
+		}
+	}
+}

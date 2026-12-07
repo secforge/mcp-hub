@@ -48,6 +48,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -958,6 +959,23 @@ func SetTopic(target Target, topic string) error {
 //
 // load(d) reads the whole file because one file holds every project, and
 // it is unexported for exactly that reason.
+
+// Projects lists every project scope the store holds connections for.
+func Projects() ([]string, error) {
+	var out []string
+	err := withLock(false, func(d string) error {
+		st, err := load(d)
+		if err != nil {
+			return err
+		}
+		for project := range st {
+			out = append(out, project)
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out, err
+}
 
 // ListForProject returns one project's stored connections — a direct
 // single-key lookup rather than a scan, since project is the outermost

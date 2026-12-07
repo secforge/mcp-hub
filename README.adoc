@@ -363,6 +363,28 @@ title, access and unread count. The agent connection's own name is at most
 
 The protocol is §2.12 of `docs/wire-protocol.md`.
 
+=== Moving links into an agent connection
+
+Where the server offers it (chat-relay), a link MOVES into this client's own
+agent connection when it connects, one agent per project scope and server.
+The conversation opens there under the same `as` name, with the same peer
+id, read position and key file. `hub_connect` with the old link opens it on
+the agent from then on, so instructions naming the old links keep working.
+The client makes up the agent's token itself; the server never sends a
+secret. The protocol is §2.15 of `docs/wire-protocol.md`.
+
+Links no session has connected since are moved without one:
+
+----
+mcp-hub-client move-links --dry-run   # list what would be moved
+mcp-hub-client move-links             # move them
+----
+
+It works through every project scope stored on the machine, so it runs once
+per machine. A link a running client holds is left to that client, which
+moves it on its next connect. `--match TEXT` limits the run to links
+containing TEXT.
+
 == Sending from a script
 
 `mcp-hub-client send` sends one message into a conversation and exits,

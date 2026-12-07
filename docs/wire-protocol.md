@@ -1318,6 +1318,10 @@ What the reference client does:
    as moved elsewhere.
 5. The agent has one `Agent-Age-Public-Key`; a key a single link was
    dialled with is not carried over.
+6. `mcp-hub-client move-links [--dry-run] [--match TEXT]` moves every
+   stored link of every project scope on the machine the same way,
+   without a session running. It leaves alone a link whose connection a
+   running client holds: dialling it would take that client's identity.
 
 ## 3. Ordering and atomicity
 
