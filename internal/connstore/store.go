@@ -827,14 +827,17 @@ func Unmove(from, agent Target, conv string, before Entry, created bool) error {
 	})
 }
 
-// RealmAgent finds the agent entry this client made for realm in project.
-func RealmAgent(project, realm string) (Target, Entry, bool, error) {
+// RealmAgent finds the agent entry this client made for realm in project,
+// dialled at agentURL. Both have to match: a realm is only what a server
+// says, and an agent made for one server is never offered to another.
+func RealmAgent(project, realm, agentURL string) (Target, Entry, bool, error) {
 	entries, err := ListForProject(project)
 	if err != nil {
 		return Target{}, Entry{}, false, err
 	}
 	for _, le := range entries {
-		if le.Entry.Agent && le.Entry.Realm == realm {
+		at, _, _ := strings.Cut(le.Target.Link, "#")
+		if le.Entry.Agent && le.Entry.Realm == realm && at == agentURL {
 			return le.Target, le.Entry, true, nil
 		}
 	}

@@ -32,6 +32,9 @@ type upgradeServer struct {
 	headers []http.Header
 	// refuse answers every agentUpgrade with this code.
 	refuse string
+	// agentURL, when set, is the agent address offered in place of the
+	// fake agent's own.
+	agentURL string
 	// sameConv maps a link token to another token whose conversation it
 	// is: its move answers "duplicate".
 	sameConv map[string]string
@@ -77,7 +80,11 @@ func (us *upgradeServer) serve(w http.ResponseWriter, r *http.Request) {
 	conv := us.conv(token)
 	features := map[string]json.RawMessage{"correlation": json.RawMessage(`{}`)}
 	if strings.Contains(r.Header.Get(wire.ClientFeaturesHeader), wire.ClientFeatureAgentUpgrade) {
-		offer, _ := json.Marshal(wire.AgentUpgradeFeature{Realm: "realm-1", AgentURL: us.agent.AgentURL()})
+		agentURL := us.agentURL
+		if agentURL == "" {
+			agentURL = us.agent.AgentURL()
+		}
+		offer, _ := json.Marshal(wire.AgentUpgradeFeature{Realm: "realm-1", AgentURL: agentURL})
 		features[wire.FeatureAgentUpgrade] = offer
 	}
 	topic := "Topic " + token
@@ -358,5 +365,41 @@ func TestALinkNamedLikeTheAgentKeepsItsName(t *testing.T) {
 	}
 	if s := childNamed(t, h2, "ag_ops"); s.name != "agent" {
 		t.Fatalf("ops opened as %q", s.name)
+	}
+}
+
+func TestAnAgentOnAnotherServerIsNeverCommittedTo(t *testing.T) {
+	upgradeScope(t)
+	us := newUpgradeServer(t)
+	us.agentURL = "wss://elsewhere.example/agent/join"
+	h := NewHub()
+	t.Cleanup(func() { h.handleDisconnect(context.Background(), connReqFor("dev")) })
+	text, ok := connectLink(t, h, "dev", us.link("dev"))
+	if !ok || !strings.Contains(text, "agent on another server") {
+		t.Fatalf("connect: %s", text)
+	}
+	if us.commit("dev") != "" {
+		t.Fatal("a commit was sent")
+	}
+}
+
+func TestARealmIsReusedOnlyWithItsAgentAddress(t *testing.T) {
+	upgradeScope(t)
+	first, second := newUpgradeServer(t), newUpgradeServer(t)
+	h := NewHub()
+	t.Cleanup(func() {
+		for _, ag := range h.allAgents() {
+			h.handleDisconnect(context.Background(), connReqFor(ag.name))
+		}
+	})
+	if text, ok := connectLink(t, h, "one", first.link("one")); !ok {
+		t.Fatalf("one: %s", text)
+	}
+	// The second server claims the first one's realm.
+	if text, ok := connectLink(t, h, "two", second.link("two")); !ok {
+		t.Fatalf("two: %s", text)
+	}
+	if first.commit("one") == second.commit("two") {
+		t.Fatal("the second server was given the first server's commit")
 	}
 }

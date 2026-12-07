@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -45,6 +46,19 @@ func newAgentToken() (string, error) {
 func agentCommit(token string) string {
 	sum := sha256.Sum256([]byte(agentUpgradeCommitPrefix + token))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// sameServer reports whether link and agentURL name the same host, both
+// over TLS or both without. The port may differ: it is the same machine,
+// and its operator chooses the ports.
+func sameServer(link, agentURL string) bool {
+	l, err1 := url.Parse(link)
+	a, err2 := url.Parse(agentURL)
+	if err1 != nil || err2 != nil || l.Hostname() == "" {
+		return false
+	}
+	secure := func(scheme string) bool { return scheme == "wss" || scheme == "https" }
+	return strings.EqualFold(l.Hostname(), a.Hostname()) && secure(l.Scheme) == secure(a.Scheme)
 }
 
 // defaultAgentName is what this client's own agent connection is called
@@ -124,7 +138,14 @@ type moveRequest struct {
 func (h *Hub) moveIntoAgent(s *session, conn *hubconn.Conn, offer wire.AgentUpgradeFeature, r moveRequest) (*mcp.CallToolResult, string) {
 	h.moveMu.Lock()
 	defer h.moveMu.Unlock()
-	agentTarget, agentEntry, found, err := connstore.RealmAgent(r.from.Project, offer.Realm)
+	// The agent has to be on the server the link is on. A server naming
+	// another server's agent would otherwise be handed this client's
+	// commit to it, which is all it takes to put a conversation into that
+	// agent.
+	if !sameServer(r.from.Link, offer.AgentURL) {
+		return nil, "the server named an agent on another server"
+	}
+	agentTarget, agentEntry, found, err := connstore.RealmAgent(r.from.Project, offer.Realm, offer.AgentURL)
 	if err != nil {
 		return nil, fmt.Sprintf("its agent could not be looked up in this client's store (%v)", err)
 	}
