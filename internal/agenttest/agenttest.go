@@ -481,3 +481,7 @@ func (s *Server) WaitFor(timeout time.Duration, cond func() bool) bool {
 func (s *Server) AgentURL() string {
 	return "ws" + strings.TrimPrefix(s.srv.URL, "http") + "/agent/join"
 }
+
+// Handler serves the agent endpoint, for a test server that serves it
+// next to other endpoints on its own origin.
+func (s *Server) Handler() http.Handler { return http.HandlerFunc(s.serve) }

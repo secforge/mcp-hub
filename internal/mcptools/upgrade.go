@@ -48,17 +48,29 @@ func agentCommit(token string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// sameServer reports whether link and agentURL name the same host, both
-// over TLS or both without. The port may differ: it is the same machine,
-// and its operator chooses the ports.
+// sameServer reports whether link and agentURL have the same origin:
+// scheme (ws and http alike, wss and https alike), host and port, a
+// missing port read as the scheme's default.
 func sameServer(link, agentURL string) bool {
 	l, err1 := url.Parse(link)
 	a, err2 := url.Parse(agentURL)
 	if err1 != nil || err2 != nil || l.Hostname() == "" {
 		return false
 	}
-	secure := func(scheme string) bool { return scheme == "wss" || scheme == "https" }
-	return strings.EqualFold(l.Hostname(), a.Hostname()) && secure(l.Scheme) == secure(a.Scheme)
+	return origin(l) == origin(a)
+}
+
+// origin is u's scheme, lowercased host and effective port.
+func origin(u *url.URL) string {
+	secure := u.Scheme == "wss" || u.Scheme == "https"
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if secure {
+			port = "443"
+		}
+	}
+	return fmt.Sprintf("%t|%s|%s", secure, strings.ToLower(u.Hostname()), port)
 }
 
 // defaultAgentName is what this client's own agent connection is called

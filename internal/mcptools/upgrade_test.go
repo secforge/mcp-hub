@@ -43,7 +43,11 @@ type upgradeServer struct {
 func newUpgradeServer(t *testing.T) *upgradeServer {
 	us := &upgradeServer{t: t, agent: agenttest.New(t), commits: map[string]string{},
 		moved: map[string]bool{}, sameConv: map[string]string{}}
-	us.srv = httptest.NewServer(http.HandlerFunc(us.serve))
+	// The agent is served on the links' own origin, as a server does.
+	mux := http.NewServeMux()
+	mux.Handle("/agent/join", us.agent.Handler())
+	mux.HandleFunc("/", us.serve)
+	us.srv = httptest.NewServer(mux)
 	t.Cleanup(us.srv.Close)
 	return us
 }
@@ -82,7 +86,7 @@ func (us *upgradeServer) serve(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.Header.Get(wire.ClientFeaturesHeader), wire.ClientFeatureAgentUpgrade) {
 		agentURL := us.agentURL
 		if agentURL == "" {
-			agentURL = us.agent.AgentURL()
+			agentURL = "ws" + strings.TrimPrefix(us.srv.URL, "http") + "/agent/join"
 		}
 		offer, _ := json.Marshal(wire.AgentUpgradeFeature{Realm: "realm-1", AgentURL: agentURL})
 		features[wire.FeatureAgentUpgrade] = offer
@@ -401,5 +405,19 @@ func TestARealmIsReusedOnlyWithItsAgentAddress(t *testing.T) {
 	}
 	if first.commit("one") == second.commit("two") {
 		t.Fatal("the second server was given the first server's commit")
+	}
+}
+
+func TestAnAgentOnAnotherPortIsAnotherServer(t *testing.T) {
+	for link, agent := range map[string]string{
+		"wss://relay.example/hub/join#x":     "wss://relay.example:8443/agent/join",
+		"ws://127.0.0.1:1000/hub/join#x":     "ws://127.0.0.1:2000/agent/join",
+		"wss://relay.example/hub/join#x#y":   "ws://relay.example/agent/join",
+		"wss://Relay.example:443/hub/join#x": "wss://relay.example/agent/join",
+	} {
+		want := strings.HasPrefix(link, "wss://Relay")
+		if sameServer(link, agent) != want {
+			t.Errorf("sameServer(%q, %q) = %t", link, agent, !want)
+		}
 	}
 }
