@@ -54,6 +54,10 @@ type agentSession struct {
 	grants     map[string]wire.Assignment
 	children   map[string]*session
 	userClosed map[string]bool
+	// moving holds conversations a link of this client is moving into
+	// right now: their "assigned" is the move, not a new share, and is not
+	// announced as one.
+	moving map[string]bool
 	// failed is why a granted conversation could not be opened, kept so a
 	// listing says so instead of the conversation simply being absent.
 	failed map[string]string
@@ -633,11 +637,17 @@ func (ag *agentSession) handleEvent(a *hubconn.Agent, ev hubconn.AgentEvent) {
 		ag.mu.Lock()
 		ag.grants[ev.Conv] = ev.Item
 		_, open := ag.children[ev.Conv]
+		moved := ag.moving[ev.Conv]
+		delete(ag.moving, ev.Conv)
 		ag.mu.Unlock()
 		if open {
 			return
 		}
-		_, err := ag.openChild(a, ev.Item, nil, nil, new(string))
+		announce := new(string)
+		if moved {
+			announce = nil
+		}
+		_, err := ag.openChild(a, ev.Item, nil, nil, announce)
 		if err != nil {
 			ag.mu.Lock()
 			ag.failed[ev.Conv] = err.Error()

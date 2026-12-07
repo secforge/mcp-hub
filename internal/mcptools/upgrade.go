@@ -236,6 +236,12 @@ func (h *Hub) moveIntoAgent(s *session, conn *hubconn.Conn, offer wire.AgentUpgr
 	}
 
 	if live != nil {
+		live.mu.Lock()
+		if live.moving == nil {
+			live.moving = map[string]bool{}
+		}
+		live.moving[ack.Conv] = true
+		live.mu.Unlock()
 		conn.Close()
 		h.giveUpName(s)
 		unlock()
@@ -330,6 +336,12 @@ func movedNote(name, agent string, justNow bool) string {
 		"with the same link opens it there again.", when, agent, name)
 }
 
+// childUp reports whether s has a live connection.
+func childUp(s *session) bool {
+	c, _ := s.activeConn()
+	return c != nil && c.Connected()
+}
+
 func movedVerb(justNow bool) string {
 	if justNow {
 		return "MOVED just now"
@@ -352,6 +364,8 @@ func (h *Hub) openMoved(ag *agentSession, conv, name string, justNow bool) *mcp.
 		a := ag.agent
 		ag.mu.Unlock()
 		switch {
+		case child != nil && child.name == name && !childUp(child) && time.Now().Before(deadline):
+			// Registered, and still opening: the report waits for it.
 		case child != nil && child.name == name:
 			return mcp.NewToolResultText(note + "\n" + ag.childLine(child) +
 				fmt.Sprintf("\nCall hub_catch_up(connection: %q) before acting in it.", name))
