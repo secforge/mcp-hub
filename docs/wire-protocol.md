@@ -1263,6 +1263,62 @@ An agent asks a PERSON for approval. The person answers on a paired phone, and t
   - An answer is delivered as a notice: `APPROVAL ANSWERED`, `APPROVAL DECLINED`, `INVALID APPROVAL ANSWER`, `CONFLICTING APPROVAL ANSWER` or `APPROVAL CLOSED`; a question as `QUESTION from …` or `INVALID QUESTION`.
   - Its own age identity, its open requests and the proofs it used are kept per project scope in `<config>/approvals/`, owner-only.
 
+### 2.15 Moving into an agent connection (feature `agentUpgrade`)
+
+A client holding single connections (a hub session joined by its id, a
+link to a Teams, Slack, WhatsApp or Signal conversation, a todo list)
+moves them into ONE agent connection of its own (§2.12), keeping each
+conversation's peer id, read position, display name and key file. The
+design is chat-relay's
+`docs/superpowers/specs/2026-12-07-agent-upgrade-design.md`. The server
+never sends the client a secret, and no secret travels over another
+connection.
+
+- **Handshake.** The client sends `Hub-Client-Features: agentUpgrade`
+  (a comma-separated list). Only then does `joined.features` declare
+  `agentUpgrade: {realm, agentUrl}`: `realm` is opaque and equal for every
+  connection of one server; `agentUrl` is the agent endpoint without a
+  fragment. It is never declared on a conversation of an agent connection.
+- **Token.** The client makes up T, 32 random bytes in base64url, once per
+  project scope and realm, and stores it (as the agent's link,
+  `agentUrl#T`) before its first commit. The commit is
+  `base64url(SHA-256("chat-relay-agent-upgrade v1\n" + T))`, separate from
+  the server's token lookup hash.
+- **`agentUpgrade {id, commit}`**, sent on the connection's own socket, is
+  answered by `agentUpgradeAck {id, ok, conv, pending}` or
+  `{id, ok: false, code, error}`. `conv` is the conversation's handle on
+  the agent. `pending: true`: the agent has not been dialled yet and the
+  socket stays open. `pending: false`: the agent exists, it was told
+  `assigned`, and the socket closes with 4006 right after the ack. Codes:
+  `bad_commit`, `duplicate` (the conversation is in that agent already; the
+  ack carries its `conv` and the connection moves to it), `revoked`,
+  `not_allowed`, `unsupported`. The same commit again answers the same
+  `conv`.
+- **Dial.** `agentUrl#T` as any agent link, with a new `Agent-Secret`.
+  The server creates the agent from the pending commits, closes every
+  committed socket with 4006 and lists each conversation in
+  `assignments`. A pending upgrade never dialled expires after 7 days.
+- **Afterwards** every dial of a moved identity is accepted and closed with
+  4006 at once.
+
+What the reference client does:
+
+1. On `hub_connect`, when `joined` offers the move, it commits the link
+   before installing it. On `pending: true` it records the move (the
+   conversation's entry takes the link's read position, name and key file;
+   the link's entry keeps only where it went), dials the agent, and only
+   then closes the link. A failed dial takes the record back and the link
+   stays an ordinary connection, so nothing is lost. On `pending: false`
+   it records the move and opens the conversation on the agent, which a
+   live agent does when `assigned` arrives.
+2. The conversation opens on the agent under the `as` the caller gave.
+3. `hub_connect` with a moved link opens its conversation on the agent,
+   dialling the agent if needed; the model never needs the agent's link.
+4. A dial answered with 4006 for a link it holds no record of is reported
+   as moved elsewhere.
+5. The agent has one `Agent-Age-Public-Key`; a key a single link was
+   dialled with is not carried over.
+
 ## 3. Ordering and atomicity
 
 - **`joined` → `roster`**: `joined` is always first; the first `roster`
@@ -1323,6 +1379,7 @@ every connect gets a fresh identity. See §1.
 | 4002 | Teams-specific: credential/link expired | Client surfaces "(expired — do not reconnect)". |
 | 4003 | Teams-specific: the underlying conversation became unavailable | Client surfaces "(conversation unavailable — do not reconnect)". |
 | 4004 | Superseded: another connection reclaimed this identity (§4) while this one was live | Client surfaces "(superseded — another connection holds this identity now…)" and does **not** reconnect automatically: reconnecting would present the same secret and take the identity straight back, and two holders doing that take turns forever. The identity itself is fine. |
+| 4006 | Moved: the connection is now a conversation of the client's agent connection (§2.15) | Final. Client surfaces "(moved into this client's agent connection…)" and does not reconnect; `hub_connect` with the same link opens the conversation on the agent. |
 | any other non-1000/1001 code | Generic | Client surfaces "(connection closed, code N)" — no specific guidance. |
 
 4001–4003 are an existing convention for "this credential is dead, don't

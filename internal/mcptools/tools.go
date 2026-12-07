@@ -63,6 +63,10 @@ type Hub struct {
 	// conversations are sessions in the map above, under names derived
 	// from it; the agent's own name addresses the agent as a whole.
 	agents map[string]*agentSession
+	// moveMu serializes moving links into this client's own agent and
+	// opening moved links: two of them at once could each make up an
+	// agent for the same server, or dial the same agent twice.
+	moveMu sync.Mutex
 	// pushGate delivers this client's own notices within the delivery
 	// window — see pushgate.go. Created on first use, so a Hub built as a
 	// literal has one too.
@@ -1962,7 +1966,10 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 				"hub_peers/hub_catch_up work the same way either way. A link can also turn out to "+
 				"be an AGENT connection, which carries every conversation shared with an agent: "+
 				"each conversation then opens as its own connection, named after `as` (at most 16 "+
-				"characters then), and the result says so. The connect result states "+
+				"characters then), and the result says so. Where the server offers it, a link "+
+				"MOVES into this client's own agent connection when it connects: the conversation "+
+				"opens there under the same `as`, with the same identity and read position, and "+
+				"connecting the same link later opens it there again. The connect result states "+
 				"what this particular server declared about itself"+
 				projectOverrideNote()+startupConnectionsNote()),
 			mcp.WithString("as", mcp.Required(), mcp.Description(
@@ -2935,6 +2942,9 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			"fine.\n\nIf your tool schema does not show `as`, it predates this client: the " +
 			"live tool is the authority."), nil
 	}
+	if res := h.movedAlreadyOpen(ctx, req, as); res != nil {
+		return res, nil
+	}
 	s, err := h.open(as)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -2963,7 +2973,7 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		dialled := s.everConnected
 		s.mu.Unlock()
 		if !dialled {
-			h.close(as)
+			h.closeIf(as, s)
 		}
 	}()
 	link, err := req.RequireString("link")
@@ -3064,6 +3074,17 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 				"changed. Repair or restore that file, or move it aside deliberately, and "+
 				"connect again.", storeErr)), nil
 	}
+	keyFileArg := req.GetString("keyFile", "")
+	moving := moveRequest{from: target, display: name, ageKey: agePublicKey,
+		echoes: req.GetBool("ownEchoes", false), presence: req.GetBool("presence", false)}
+	if stored.MovedTo != nil {
+		if keyFileArg != "" {
+			return mcp.NewToolResultError("this link has moved into this client's agent connection, " +
+				"which keeps the conversation's key file from before. Nothing was connected; connect " +
+				"again without keyFile, and use hub_set_key to give the conversation a different key."), nil
+		}
+		return h.connectMoved(s, stored, moving), nil
+	}
 	// The secret is mandatory on the wire but never the caller's to
 	// remember: reuse the one stored for this link, or mint one now.
 	// Presenting the same one every time is what keeps the identity
@@ -3146,7 +3167,26 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		// binary it was launched from, so a handshake that a rebuilt client
 		// would have completed can keep failing here indefinitely, and the
 		// fix differs entirely depending on which case it is.
+		if hubconn.Moved(err) {
+			return mcp.NewToolResultError("the server says this link has MOVED into an agent " +
+				"connection, and this client holds no record of where. Nothing was connected. If " +
+				"hub_list_connections lists an AGENT connection of this project, connect that one: " +
+				"it carries the conversation. Otherwise it was moved under another project scope " +
+				"or on another machine; tell the user."), nil
+		}
 		return mcp.NewToolResultError(fmt.Sprintf("connect failed: %v%s", err, selfupdate.Check().Note())), nil
+	}
+	moveNote := ""
+	if offer, ok := conn.AgentUpgradeOffer(); ok {
+		moving.keyFile = keyFile
+		res, why := h.moveIntoAgent(s, conn, offer, moving)
+		if res != nil {
+			return res, nil
+		}
+		if why != "" {
+			moveNote = "\nThe server offered to move this link into this client's agent connection, " +
+				"but it stays an ordinary connection for now: " + why + ". The next connect tries again."
+		}
 	}
 	// NO WAIT SOCKET IN PUSH MODE. The socket exists so a `wait` process
 	// can carry events to a model that has no other route; where the
@@ -3496,8 +3536,8 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	// update irrelevant — it just makes it a recommendation rather than a
 	// diagnosis, and this is the only moment anyone is looking.
 	return mcp.NewToolResultText(fmt.Sprintf(
-		"Connected as peer %s.\n%s\n%s%s%s%s%s%s",
-		conn.PeerID(), rosterNote, waitBlock, versionNote, identityNote, notes, s.behindNote(conn),
+		"Connected as peer %s.\n%s\n%s%s%s%s%s%s%s",
+		conn.PeerID(), rosterNote, waitBlock, versionNote, identityNote, notes, s.behindNote(conn), moveNote,
 		selfupdate.Check().RestartRecommendation(),
 	)), nil
 }
@@ -5464,6 +5504,11 @@ func (h *Hub) handleListConnections(ctx context.Context, req mcp.CallToolRequest
 			// name this project used last instead of inventing a second
 			// one for the same conversation.
 			line += fmt.Sprintf(" lastOpenedAs=%q", le.Entry.LocalName)
+		}
+		if m := le.Entry.MovedTo; m != nil {
+			lines = append(lines, line+fmt.Sprintf(" MOVED into the agent connection link=%s as "+
+				"conversation %s — hub_connect with this link opens it there", m.Agent, m.Conv))
+			continue
 		}
 		if le.Entry.Name != "" {
 			line += fmt.Sprintf(" name=%q", le.Entry.Name)

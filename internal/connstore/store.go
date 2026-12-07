@@ -210,15 +210,30 @@ type Entry struct {
 	// conversations. Each of them is stored under AgentConvTarget, holding
 	// its name, read position and key file, and never a secret or a
 	// connected mark — the agent's own entry holds those.
-	Agent   bool         `json:"agent,omitempty"`
+	Agent bool `json:"agent,omitempty"`
+	// Realm marks the agent entry this client made up itself to move its
+	// single connections into (see wire.AgentUpgradeFeature): one per
+	// project and server, found again by this value.
+	Realm string `json:"realm,omitempty"`
+	// MovedTo is set on a single connection that moved into an agent: it
+	// is reached through that agent from then on, and holds nothing else
+	// but the name it was last opened as.
+	MovedTo *MovedTo     `json:"movedTo,omitempty"`
 	CatchUp CatchUpState `json:"catchUp,omitempty"`
+}
+
+// MovedTo names where a moved connection went: the agent's link and the
+// conversation's handle on it.
+type MovedTo struct {
+	Agent string `json:"agent"`
+	Conv  string `json:"conv"`
 }
 
 // empty reports whether e carries nothing worth keeping on disk.
 func (e Entry) empty() bool {
 	return e.PeerID == "" && e.Name == "" && e.ReconnectSecret == "" &&
 		e.Topic == "" && e.LocalName == "" && !e.Connected &&
-		e.LastConnectedAt.IsZero() && e.CatchUp.empty() && !e.Agent
+		e.LastConnectedAt.IsZero() && e.CatchUp.empty() && !e.Agent && e.MovedTo == nil
 }
 
 // AgentConvTarget is where one conversation of the agent connection at
@@ -762,6 +777,68 @@ func UpsertMany(identities map[Target]Entry) error {
 		}
 		return save(d, s)
 	})
+}
+
+// Move records, in one write, that the single connection from has moved
+// into the agent at agent as conversation conv. The conversation's entry
+// becomes conv, with from's read position, unless the conversation already
+// has an entry there: a second connection to a conversation the agent
+// holds already adds nothing to it. from keeps only where it went and the
+// name it was last opened as; its identity and secret are of no use any
+// more.
+//
+// It returns what from held before, and whether the conversation's entry
+// was made here, for Unmove.
+func Move(from, agent Target, conv string, convEntry Entry) (before Entry, created bool, err error) {
+	err = withLock(true, func(d string) error {
+		s, err := load(d)
+		if err != nil {
+			return err
+		}
+		before, _ = getEntry(s, from.Project, from.Link)
+		to := AgentConvTarget(agent, conv)
+		if _, exists := getEntry(s, to.Project, to.Link); !exists {
+			convEntry.CatchUp = before.CatchUp
+			setEntry(&s, to.Project, to.Link, convEntry)
+			created = true
+		}
+		setEntry(&s, from.Project, from.Link, Entry{LocalName: before.LocalName,
+			MovedTo: &MovedTo{Agent: agent.Link, Conv: conv}})
+		return save(d, s)
+	})
+	return before, created, err
+}
+
+// Unmove takes back a Move whose agent could not be connected before
+// anything had moved: from holds before again, and the conversation's
+// entry goes if the Move made it.
+func Unmove(from, agent Target, conv string, before Entry, created bool) error {
+	return withLock(true, func(d string) error {
+		s, err := load(d)
+		if err != nil {
+			return err
+		}
+		if created {
+			to := AgentConvTarget(agent, conv)
+			setEntry(&s, to.Project, to.Link, Entry{})
+		}
+		setEntry(&s, from.Project, from.Link, before)
+		return save(d, s)
+	})
+}
+
+// RealmAgent finds the agent entry this client made for realm in project.
+func RealmAgent(project, realm string) (Target, Entry, bool, error) {
+	entries, err := ListForProject(project)
+	if err != nil {
+		return Target{}, Entry{}, false, err
+	}
+	for _, le := range entries {
+		if le.Entry.Agent && le.Entry.Realm == realm {
+			return le.Target, le.Entry, true, nil
+		}
+	}
+	return Target{}, Entry{}, false, nil
 }
 
 // MarkDisconnected clears target's Connected flag, leaving everything

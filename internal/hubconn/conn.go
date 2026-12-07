@@ -120,6 +120,8 @@ type Event struct {
 	// Approval is an approval frame's content: an answer, a close, or the
 	// ack of a request or withdraw.
 	Approval *ApprovalFrame
+	// Upgrade is an agentUpgradeAck's content.
+	Upgrade *wire.AgentUpgradeAck
 	// CorrelationID is the id this client put on the request, echoed back
 	// by a correlating server — see wire.Msg.ID. Empty on live traffic
 	// nobody asked for, on every frame from a server without the feature,
@@ -814,6 +816,11 @@ var relayCloseNotes = map[int]string{
 	// leaves the decision with whoever can tell the two apart.
 	4004: " (superseded — another connection holds this identity now; " +
 		"reconnecting would take it back from whoever has it, so it is not done automatically)",
+	// 4006 MOVED: the connection is now a conversation of this client's
+	// agent connection (see wire.CloseMoved). hub_connect with the same
+	// link opens it there.
+	wire.CloseMoved: " (moved into this client's agent connection — hub_connect with the same link " +
+		"opens the conversation there)",
 }
 
 // DisconnectNote returns extra text to append to a bare disconnect message
@@ -1070,6 +1077,7 @@ func DialAny(link string, opts DialOptions) (*Conn, *Agent, error) {
 	header.Set("Authorization", "Bearer "+credential)
 	header.Set("Agent-Secret", opts.ReconnectSecret)
 	header.Set("Hub-Protocol-Version", strconv.Itoa(wire.ProtocolVersion))
+	header.Set(wire.ClientFeaturesHeader, wire.ClientFeatureAgentUpgrade)
 	// AN OBSERVATION, NOT A CLAIM. This is the binary's own word for
 	// itself: unsigned, and forgeable by anything that dials. It is
 	// useful for a server showing who is running what, and it is not
@@ -1279,7 +1287,7 @@ func startConn(ws transport, raw []byte, snapPongWait, snapWriteWait, snapConfir
 	if wire.FrameType(raw) == wire.TypeError {
 		ws.Close()
 		if ev, ok := decodeEvent(raw); ok {
-			return nil, fmt.Errorf("the server refused: %s (%s)", ev.Text, ev.Code)
+			return nil, &RefusedError{Code: ev.Code, Text: ev.Text}
 		}
 		return nil, fmt.Errorf("the server refused: %s", raw)
 	}
@@ -3008,6 +3016,13 @@ func decodeEvent(raw []byte) (Event, bool) {
 	case wire.TypeApprovalRequestAck, wire.TypeApprovalWithdrawAck, wire.TypeApprovalAnswer,
 		wire.TypeApprovalClosed, wire.TypeApprovalQuestion, wire.TypeApprovalReviseAck:
 		return decodeApproval(typ, raw)
+	case wire.TypeAgentUpgradeAck:
+		var a wire.AgentUpgradeAck
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return Event{}, false
+		}
+		return Event{Kind: "agentUpgradeAck", ActionOK: a.OK, ActionOKStated: statesOK(raw),
+			CorrelationID: a.ID, Upgrade: &a}, true
 	case wire.TypeAddMembersAck:
 		var a wire.AddMembersAck
 		if err := json.Unmarshal(raw, &a); err != nil {

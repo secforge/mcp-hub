@@ -168,9 +168,13 @@ func (h *Hub) connectAgent(placeholder *session, a *hubconn.Agent, c agentConnec
 	}
 	h.mu.Unlock()
 
+	// The realm stays: it is how a link this client moves later finds
+	// this agent again.
+	prior, _, _ := connstore.Get(c.target)
 	_ = connstore.Upsert(c.target, connstore.Entry{
 		PeerID: a.AgentID(), Name: a.Name(), LocalName: as, ReconnectSecret: c.secret,
 		LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(), Agent: true,
+		Realm: prior.Realm,
 	})
 
 	ag.opMu.Lock()

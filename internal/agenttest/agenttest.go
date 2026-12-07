@@ -475,3 +475,9 @@ func (s *Server) WaitFor(timeout time.Duration, cond func() bool) bool {
 		}
 	}
 }
+
+// AgentURL is the agent endpoint without a token, as an upgrade offer
+// names it.
+func (s *Server) AgentURL() string {
+	return "ws" + strings.TrimPrefix(s.srv.URL, "http") + "/agent/join"
+}
