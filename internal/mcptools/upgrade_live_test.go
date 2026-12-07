@@ -16,16 +16,15 @@ import (
 )
 
 // TestLiveAgentUpgrade moves a throwaway session on a real server into a
-// new agent, from a store and scope of its own. HUB_LIVE_JOIN is the
-// server's join URL without a fragment, HUB_LIVE_CREATE_TOKEN a token that
-// creates a session there.
+// new agent, from a store and scope of its own. HUB_LIVE_LINK is a link
+// made for the test that admits a new identity (a hub session id no longer
+// does on chat-relay; a link issued for the test does).
 func TestLiveAgentUpgrade(t *testing.T) {
-	join, token := os.Getenv("HUB_LIVE_JOIN"), os.Getenv("HUB_LIVE_CREATE_TOKEN")
-	if join == "" || token == "" {
-		t.Skip("HUB_LIVE_JOIN and HUB_LIVE_CREATE_TOKEN are not set")
+	link := os.Getenv("HUB_LIVE_LINK")
+	if link == "" {
+		t.Skip("HUB_LIVE_LINK is not set")
 	}
 	project := upgradeScope(t)
-	link := join + "#" + uuid.NewString()
 	from := connstore.Target{Project: project, Link: link}
 	secret := uuid.NewString()
 	if err := connstore.SetReconnectSecret(from, secret); err != nil {
@@ -34,8 +33,7 @@ func TestLiveAgentUpgrade(t *testing.T) {
 
 	h := NewHub()
 	req := mcp.CallToolRequest{}
-	req.Params.Arguments = map[string]any{"as": "live", "link": link, "createToken": token,
-		"topic": "agent upgrade live test", "name": "mcp-hub-livetest"}
+	req.Params.Arguments = map[string]any{"as": "live", "link": link, "name": "mcp-hub-livetest"}
 	res, err := h.handleConnect(context.Background(), req)
 	t.Logf("first connect:\n%s", textOf(res))
 	if err != nil || res.IsError || !strings.Contains(textOf(res), "MOVED just now") {

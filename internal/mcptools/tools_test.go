@@ -1545,38 +1545,6 @@ func TestShutdownWithoutAnyConnectionIsANoop(t *testing.T) {
 	hub.Shutdown() // must not panic
 }
 
-func TestConnectPassesCreateTokenAsHeader(t *testing.T) {
-	var gotHeader string
-	upgrader := websocket.Upgrader{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHeader = r.Header.Get("Hub-Create-Token")
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		conn.WriteJSON(wire.NewJoined("550e8400-e29b-41d4-a716-446655440000", "", ""))
-	}))
-	defer srv.Close()
-	url := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx := context.Background()
-
-	hub := NewHub()
-	connReq := mcp.CallToolRequest{}
-	connReq.Params.Arguments = map[string]any{"as": testConn,
-		"link":        hubLink(url, "550e8400-e29b-41d4-a716-446655440000"),
-		"createToken": "prefix.secretvalue",
-	}
-	if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
-		t.Fatalf("connect failed: err=%v result=%+v", err, res)
-	}
-	defer hub.handleDisconnect(ctx, connReqFor(testConn))
-
-	if gotHeader != "prefix.secretvalue" {
-		t.Fatalf("expected the createToken to be sent as Hub-Create-Token, got %q", gotHeader)
-	}
-}
-
 func TestConnectTwiceErrors(t *testing.T) {
 	url := startTestServer(t)
 	sessionID := "550e8400-e29b-41d4-a716-446655440000"

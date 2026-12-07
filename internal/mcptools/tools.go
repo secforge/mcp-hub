@@ -2018,7 +2018,7 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 					"required to read or send in one, and refused for a session that is not "+
 					"encrypted. Pass the PATH the user gives you; never read the file, and never "+
 					"put a key into a tool argument or a message. The file must be readable by its "+
-					"owner only. With createToken it creates the session encrypted. The path is "+
+					"owner only. The path is "+
 					"remembered for reconnects; the key is not stored")),
 			mcp.WithBoolean("ownEchoes", mcp.Description(
 				"Optional, default false. A link to Teams, Slack, WhatsApp or Signal sends every "+
@@ -2035,16 +2035,6 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 					"hub_peers() says who is here when you need it, and a hub_send with `to` says "+
 					"whether that peer is online. hub_read shows joins and leaves either way. On an "+
 					"agent connection it applies to every conversation")),
-			mcp.WithString("createToken", mcp.Description(
-				"Optional, server-specific: a capability for creating and claiming a brand-new "+
-					"session in this same handshake, for a server that refuses an unknown session "+
-					"by design rather than creating one on first connect. Ignored when the link "+
-					"already names a session that exists. The user gives you this token (it's "+
-					"shown once when issued); this tool never generates or discovers one")),
-			mcp.WithString("topic", mcp.Description(
-				"Optional, server-specific: a display name for a session being CREATED (see "+
-					"createToken). Meaningless when joining one that already exists — a "+
-					"conversation's name is the server's to report, not a client's to set")),
 			mcp.WithString("projectDir", mcp.Description(
 				"DISCOURAGED — leave this out. Only for when the user explicitly tells you to "+
 					"use a different project scope for this one connection, and never on your "+
@@ -3138,8 +3128,6 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		Name:            name,
 		AgePublicKey:    agePublicKey,
 		Key:             key,
-		CreateToken:     req.GetString("createToken", ""),
-		Topic:           req.GetString("topic", ""),
 	})
 	if err == nil && agent != nil {
 		// The server answered as an agent connection: many conversations

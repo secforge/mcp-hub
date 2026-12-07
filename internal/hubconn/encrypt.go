@@ -421,21 +421,6 @@ func (c *Conn) openBytes(contentBytes, sender, mid string, rev int, field string
 	return c.enc.OpenValue(raw[:12], raw[12:], sender, mid, rev, field)
 }
 
-// NewEncryptionHeader is what a client creating an encrypted session
-// sends as Hub-Encryption: a fresh salt and the check value for key.
-func NewEncryptionHeader(key []byte) (string, error) {
-	salt, err := hubenc.NewSalt()
-	if err != nil {
-		return "", err
-	}
-	check, err := hubenc.Check(key, salt)
-	if err != nil {
-		return "", err
-	}
-	raw, _ := json.Marshal(map[string]any{"v": hubenc.Version, "salt": salt, "check": check})
-	return string(raw), nil
-}
-
 // validPresence reports whether p is a presence entry this client knows:
 // a known event naming at least one member.
 func validPresence(p *wire.Presence) bool {

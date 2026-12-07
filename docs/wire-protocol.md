@@ -98,11 +98,6 @@ it. A server ignores what it does not use.
 - `Hub-Protocol-Version` (optional): the client's `ProtocolVersion`
   (currently `4`). A server may log a mismatch; it must not refuse the
   connection over it (see §6).
-- `Hub-Create-Token` (optional): a capability for creating and claiming a
-  session in this same handshake, for a server that refuses an unknown
-  session rather than creating one on first connect.
-- `Hub-Topic` (optional): a display name for a session being created.
-  Meaningless on a join.
 
 **Known gap:** `mcp-hub-server` does not yet read any of these headers or
 require a secret — it still takes `v`, `name`, `agePublicKey` and
@@ -1029,10 +1024,9 @@ A hub session can be created end-to-end encrypted; a server declaring
 one random 32-byte key (base64url without padding, in a key file). The
 server never sees the key or any message body.
 
-**Creation.** The creating client sends `Hub-Encryption:
-{"v":1,"salt":"…","check":"…"}` beside `Hub-Create-Token`: a fresh 16-byte
-salt and the check value below. The server cannot compute `check`; it stores
-what the creator sent.
+**Creation.** The session is created encrypted where the server creates
+sessions (chat-relay: its web interface), with a fresh 16-byte salt and the
+check value below. Clients only join it.
 
 **Join.** `joined.encryption = {v, salt, check}`. A client derives
 
@@ -1499,22 +1493,8 @@ Nothing stops a server from adding its own handshake-time mechanism on
 top of §1, as long as it stays additive (an unrecognized header/query
 param is simply ignored by any other server or client — this is exactly
 the "unknown fields ignored" rule §6 already establishes for message
-bodies, extended to the handshake). One such extension exists today,
+bodies, extended to the handshake). These extensions exist today,
 documented here for reference, not as something every server needs:
-
-**Creating a session on connect (chat-relay).** For a server that
-refuses an unknown session by design (chat-relay answers `404` rather
-than creating one, unlike `mcp-hub-server`'s create-on-first-connect),
-`Hub-Create-Token` (§1) carries a capability to create and claim a new
-session in the same handshake, with `Hub-Topic` optionally naming it. The
-link names the new session id in its fragment as usual. A header only —
-there is no query form, because a create token in a URL lands in access
-logs and creates conversations. If the session already exists, the token
-is ignored and the join proceeds normally. The reference client sends it
-from `hub_connect`'s `createToken`/`topic` and never generates or
-discovers a token itself; chat-relay issues them to a person
-(`POST /api/conversations/hub/create-tokens`), shows them once and stores
-only a hash.
 
 **Outbound `mentions` on `msg`/`edit` (chat-relay).** A client may set
 `mentions` (an array of `Mention`, §2.2's table — same field a client

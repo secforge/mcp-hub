@@ -935,14 +935,10 @@ func (c *Conn) ServerReconnectEstimate() time.Duration {
 	return time.Duration(c.reconnectAfter) * time.Second
 }
 
-// maxNameRunes and maxTopicRunes bound the free-text header values this
-// client sends. A server applies its own limits regardless; these exist so
+// maxNameRunes bounds the free-text header value this client sends. A server applies its own limits regardless; these exist so
 // an over-long value is trimmed here rather than becoming a request some
 // proxy rejects for header size, with no indication of which field did it.
-const (
-	maxNameRunes  = 64
-	maxTopicRunes = 256
-)
+const maxNameRunes = 64
 
 // DialOptions carries what a client presents on connect. Every field is
 // sent on every connection, as a request header — a client does not
@@ -951,8 +947,7 @@ const (
 // use.
 type DialOptions struct {
 	// Key is an encrypted session's key (§2.11). Required to read or send
-	// in one, and refused for a session that is not encrypted. With
-	// CreateToken it creates the session encrypted.
+	// in one, and refused for a session that is not encrypted.
 	Key []byte
 	// ReconnectSecret is REQUIRED. It is what reclaims this client's
 	// identity on a later connect, and a server refuses a connection
@@ -990,14 +985,6 @@ type DialOptions struct {
 	// it impersonate its owner. ReconnectSecret, which no peer ever sees,
 	// is what identity rests on.
 	AgePublicKey string
-	// CreateToken is a capability for creating and claiming a session in
-	// this same handshake, for a server that refuses an unknown session
-	// rather than creating one on first connect. Only meaningful when the
-	// link names a session that doesn't exist yet; an existing one is
-	// joined normally and this is ignored.
-	CreateToken string
-	// Topic names a session being created. Meaningless on a join.
-	Topic string
 }
 
 // Dial connects to a link — the whole address, exactly as it was issued,
@@ -1066,7 +1053,6 @@ func DialAny(link string, opts DialOptions) (*Conn, *Agent, error) {
 		"link credential": credential,
 		"reconnectSecret": opts.ReconnectSecret,
 		"agentId":         opts.AgentID,
-		"createToken":     opts.CreateToken,
 	} {
 		if strings.ContainsFunc(value, unicode.IsControl) {
 			return nil, nil, fmt.Errorf("%s contains a control character, which cannot be sent in a request header", field)
@@ -1097,19 +1083,6 @@ func DialAny(link string, opts DialOptions) (*Conn, *Agent, error) {
 	}
 	if opts.AgePublicKey != "" {
 		header.Set("Agent-Age-Public-Key", opts.AgePublicKey)
-	}
-	if opts.CreateToken != "" {
-		header.Set("Hub-Create-Token", opts.CreateToken)
-		if opts.Key != nil {
-			enc, err := NewEncryptionHeader(opts.Key)
-			if err != nil {
-				return nil, nil, err
-			}
-			header.Set("Hub-Encryption", enc)
-		}
-	}
-	if topic := sanitize.Text(opts.Topic, maxTopicRunes); topic != "" {
-		header.Set("Hub-Topic", topic)
 	}
 
 	// Which kind of endpoint answered — one conversation or an agent

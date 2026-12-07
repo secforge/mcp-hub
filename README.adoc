@@ -303,8 +303,7 @@ cannot search message text. The protocol is §2.11 of
   needs the same file; share it out of band, never through the hub.
 * `mcp-hub-client send --key-file <file> …` sends into one from a script
   (see <<_sending_from_a_script>>).
-* `hub_connect(..., keyFile: "<file>")` joins with it, and with `createToken`
-  creates the session encrypted. The client stores the path for reconnects,
+* `hub_connect(..., keyFile: "<file>")` joins with it. The client stores the path for reconnects,
   never the key, and refuses a key file others can read.
 * A key passed for a session that is not encrypted is refused, so nothing
   meant to be sealed goes out readable. The wrong key is refused at connect.
@@ -422,7 +421,7 @@ Every tool except `hub_connect`, `hub_list_connections` and
 |===
 |Tool |Purpose
 
-|`hub_connect(link, as, name?, agePublicKey?, keyFile?, createToken?, topic?, projectDir?)`
+|`hub_connect(link, as, name?, agePublicKey?, keyFile?, projectDir?)`
 |Open a connection. `name` is the display name other peers see (untrusted,
 sanitized server-side). It is optional: left out, it is the name this link was
 last connected with, or else the project folder's name. A joiner whose name is
@@ -430,9 +429,7 @@ already taken in the session is told to reconnect as the name plus the host name
 (`todo` → `todo-build`). `agePublicKey` is an
 https://age-encryption.org[age] public key, distributed to peers so they can
 encrypt to you; the hub never uses it, and it is deliberately not an
-identity credential. `createToken` and `topic` are chat-relay extensions for
-creating a new session in the same handshake, for a server that refuses an
-unknown one; both are ignored when the session exists. The result names the
+identity credential. The result names the
 peer id, whether a previous identity was resumed, what the server declared
 about itself, and how messages will arrive. `projectDir` overrides the
 project scope for this connection only, and is discouraged — see
