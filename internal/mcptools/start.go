@@ -21,7 +21,8 @@ func startConversationTool() mcp.Tool {
 	return mcp.NewTool("hub_start_conversation",
 		mcp.WithDescription("Open a ONE-TO-ONE conversation with one person in an account's name, "+
 			"through an AGENT connection allowed to (its connect result and hub_list_connections "+
-			"name the accounts). The server creates the chat in the platform (Teams) or finds the "+
+			"name the accounts). The server creates the chat in the platform (Teams, WhatsApp, Signal "+
+			"or Slack) or finds the "+
 			"existing one, and shares it with this agent read-write with its full history; the "+
 			"result names the conversation's connection, already open, to read and write in as any "+
 			"other. Nothing is sent by this call: write the first message with hub_send.\n"+
@@ -33,7 +34,10 @@ func startConversationTool() mcp.Tool {
 		mcp.WithString("account", mcp.Required(), mcp.Description(
 			"The account to write in, by the name the account list shows (or its handle)")),
 		mcp.WithString("contact", mcp.Required(), mcp.Description(
-			"The person's email address — one address, exactly as the user gave it")),
+			"The person, exactly as the user gave it: on Teams one email address; on WhatsApp and "+
+				"Signal a phone number in +E.164 form (e.g. +4917012345678), on Slack an email "+
+				"address, and on these three also the peerId of a person seen in a conversation "+
+				"of that account")),
 	)
 }
 
@@ -51,8 +55,9 @@ func (h *Hub) handleStartConversation(ctx context.Context, req mcp.CallToolReque
 		return mcp.NewToolResultError(err.Error()), nil
 	}
 	contact = strings.TrimSpace(contact)
-	if strings.Count(contact, "@") != 1 || strings.ContainsAny(contact, " ,;<>") {
-		return mcp.NewToolResultError(fmt.Sprintf("contact must be one email address, got %q", contact)), nil
+	if !isEmail(contact) && !isPhone(contact) && !wire.IsValidID(contact) {
+		return mcp.NewToolResultError(fmt.Sprintf("contact must be one email address, one phone "+
+			"number in +E.164 form (e.g. +4917012345678) or a peerId, got %q", contact)), nil
 	}
 	h.mu.Lock()
 	ag := h.agents[name]
@@ -70,6 +75,9 @@ func (h *Hub) handleStartConversation(ctx context.Context, req mcp.CallToolReque
 	}
 	acct, msg := pickStartAccount(a.StartAccounts(), account)
 	if msg != "" {
+		return mcp.NewToolResultError(msg), nil
+	}
+	if msg := teamsOnlyEmail(acct, []string{contact}); msg != "" {
 		return mcp.NewToolResultError(msg), nil
 	}
 	started, err := a.StartConversation(ctx, acct.Account, contact)
@@ -94,6 +102,9 @@ func (h *Hub) handleStartConversation(ctx context.Context, req mcp.CallToolReque
 		"read-write. Call hub_catch_up(connection: %q) before writing, then write with hub_send.",
 		how, noticeText(accountLabel(acct)), conn, conn)), nil
 }
+
+// channelTeams is a start account's channel on Microsoft Teams.
+const channelTeams = "teams"
 
 // pickStartAccount resolves what the model passed to one account: its
 // handle, or its name when exactly one account has it. Never a guess.

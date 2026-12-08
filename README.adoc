@@ -511,24 +511,28 @@ only once.
 
 |`hub_start_group(connection, account, contacts, topic?, requestId?)`
 |Through an agent connection allowed to: create a NEW group chat with 1–249
-people in an account's name (a title may not contain `:`), shared with the agent read-write with full
+people (contacts as for `hub_start_conversation`) in an account's name (on Teams a title may not contain `:`; on WhatsApp,
+Signal and Slack a title is required), shared with the agent read-write with full
 history. Every call creates a new group; a `requestId` the result offers after
 an unknown outcome repeats that start without creating a second one.
 
 |`hub_add_members(connection, contacts, history)`
 |In a group conversation the agent holds read-write (listed with "can add
 members"): add people, choosing how much history they see (`none`, `all`, or
-from an ISO-8601 moment). Members already in the chat are skipped.
+from an ISO-8601 moment; WhatsApp and Signal take only `none`, Slack only `all`).
+Members already in the chat are skipped.
 
 |`hub_remove_members(connection, contacts)`
 |In a group conversation the agent holds read-write (listed with "can remove
-members"): remove people, each named by email address or by peerId from
+members"): remove people, each named by email address, phone number or peerId from
 `hub_peers`. Entries not in the chat are counted and skipped; the account
 itself cannot be removed.
 
 |`hub_start_conversation(connection, account, contact)`
 |Through an agent connection allowed to: open a one-to-one conversation with one
-person (an email address) in an account's name. The server creates the chat or
+person in an account's name: an email address on Teams and Slack, a `+E.164`
+phone number on WhatsApp and Signal, or on those three a peerId the agent has
+seen. The server creates the chat or
 finds the existing one, and shares it with the agent read-write with full
 history; the result names its connection. Only for a person the user or an
 operator instruction asked to contact.

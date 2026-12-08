@@ -1131,10 +1131,15 @@ them, and a handle that is no longer live is ignored. Declared as
 `id` and hands an answer only to the search that asked under it; it drops a
 hit whose conversation is not open on its side.
 
-**Starting a conversation.** An agent may be allowed to open one-to-one conversations in an account's name.
+**Starting a conversation.** An agent may be allowed to open one-to-one conversations in an account's name, on Teams and on the bridges (WhatsApp, Signal, Slack).
 
-- **Accounts.** `agentJoined.features.startConversation = {accounts: [{account, name, channel}]}` lists the accounts (absent when there are none). `account` is an opaque handle per grant. `startAccounts {items: [...]}` replaces the list whenever a grant is added or stopped.
-- **Request.** `startConversation {id, account, contact}`, where `contact` is one email address.
+- **Accounts.** `agentJoined.features.startConversation = {accounts: [{account, name, channel, groups?}]}` lists the accounts (absent when there are none). `account` is an opaque handle per grant. Every item carries `channel`: `teams`, `whatsapp`, `signal` or `slack`. `startAccounts {items: [...]}` replaces the list whenever a grant is added or stopped.
+- **Request.** `startConversation {id, account, contact}`. `contact` is one person:
+  - Teams: an email address.
+  - WhatsApp and Signal: a phone number in `+E.164` form, or the peerId of a contact the agent has seen in any conversation of that account.
+  - Slack: an email address, or such a peerId.
+
+  Every answer waits for the platform for up to 60 s, then `start_incomplete`.
 - **Answer.** `conversationStarted {id, conv, existing}`, sent after the conversation's `assigned` (or naming an existing read-write, full-history share). `existing` says whether the chat existed before.
 - **Refusals,** unwrapped and carrying the `id`:
   - `not_permitted`: no grant; an unknown handle gets the same answer.
@@ -1146,15 +1151,15 @@ hit whose conversation is not open on its side.
 
 **Starting a group.** Where an account item carries `groups: true`, the agent may also create group chats in that account's name. A group is its own frame, never a variant of the 1:1.
 
-- **Request.** `startGroup {id, account, contacts: [address, ...], topic?}` with 1 to 249 contacts (Teams holds 250 members, the account being one; a group of the account and one person is a group chat, unlike a 1:1). The topic is at most 250 characters after trimming, must not contain `:` (Microsoft Graph refuses it; the server answers `bad_topic`), and an empty one counts as absent.
-- **Answer.** `groupStarted {id, conv}`, sent after the group's `assigned`. It has no `existing`: every `startGroup` creates a NEW chat.
-- **`id` is required** (`bad_request` without it). The server binds a created chat to (agent, id) for 24 hours, persisted. A repeat with the same id gets the same `conv` and never a second group. A repeat while the first is still running answers `start_incomplete`. A refusal is not stored: it releases the id, so a retry with the same id tries again. A repeated id must ask for the same group (the same account and topic, the contacts in any order), otherwise `bad_request`.
+- **Request.** `startGroup {id, account, contacts: [address, ...], topic?}` with 1 to 249 contacts (Teams holds 250 members, the account being one; a group of the account and one person is a group chat, unlike a 1:1). Contacts take the forms of `startConversation`'s `contact`. The topic is at most 250 characters after trimming, and an empty one counts as absent. On Teams it must not contain `:` (Microsoft Graph refuses it; the server answers `bad_topic`). A bridge group needs a topic: it is `bad_topic` when missing or longer than WhatsApp's 25, Signal's 32 or Slack's 80 characters.
+- **Answer.** `groupStarted {id, conv, notAdded?}`, sent after the group's `assigned`. It has no `existing`: every `startGroup` creates a NEW chat. `notAdded` names the contacts the group was created without (a bridge refused them), exactly as sent; absent when everyone is in.
+- **`id` is required** (`bad_request` without it). The server binds a created chat to (agent, id) for 24 hours, persisted. A repeat with the same id gets the same `conv` and never a second group. A repeat while the first is still running answers `start_incomplete`. A refusal is not stored: it releases the id, so a retry with the same id tries again. On a bridge, an unknown outcome (the bridge did not answer in time, or was interrupted) is `start_failed` and keeps the id bound, since a group may exist. A repeat finds that group, or answers `start_failed` again; the agent then checks its conversations and starts with a new id. There only `bad_contact` and `bad_topic` free the id. A repeated id must ask for the same group (the same account and topic, the contacts in any order), otherwise `bad_request`.
 - **Refusals** are those of `startConversation`, plus `bad_topic`; `not_allowed` cannot occur. On `start_incomplete`, the error is `error {id, code, message, conv?}`, with `conv` set once the share exists. A repeat with the same id finishes it.
-- **The reference client** offers `hub_start_group` and mints a fresh id per call. It hands the id to the model only after a timeout, a dropped agent socket or `start_incomplete`, and accepts it back as `requestId`.
+- **The reference client** offers `hub_start_group` and mints a fresh id per call. It refuses `:` in a topic, and anything but email addresses as contacts, only for a `teams` account; other limits are the server's to judge. It hands the id to the model only after a timeout, a dropped agent socket or `start_incomplete`, and accepts it back as `requestId`.
 
-**Adding members.** `addMembers {id, conv, contacts: [address, ...], history}` is an inner frame in a shared conversation, with 1 to 249 contacts. The inner `conv` is the usual echo (`features.convEcho`).
+**Adding members.** `addMembers {id, conv, contacts: [contact, ...], history}` is an inner frame in a shared conversation, with 1 to 249 contacts in the forms of `startConversation`. The inner `conv` is the usual echo (`features.convEcho`).
 
-- **History** is required and applies to everyone in the request: `"none"` (from now on), `"all"` (everything), or `{"from": "<ISO-8601 with offset>"}`. A missing or malformed value, a `from` in the future, or more history than the agent's own share window holds is refused `bad_history`, never defaulted.
+- **History** is required and applies to everyone in the request: `"none"` (from now on), `"all"` (everything), or `{"from": "<ISO-8601 with offset>"}`. A missing or malformed value, a `from` in the future, or more history than the agent's own share window holds is refused `bad_history`, never defaulted. On the bridges it must name what the platform does: `"none"` on WhatsApp and Signal, `"all"` on Slack; anything else is `bad_history`.
 - **Answer.** `addMembersAck {id, ok, added, skipped}`. `skipped` counts contacts who were members already; they are not in `added`.
 - **Refusals:**
   - `unsupported` also on non-agent links and on one-to-one chats.
@@ -1162,10 +1167,11 @@ hit whose conversation is not open on its side.
   - `read_only`, `unsupported` (not a group chat), `bad_contact`, `bad_history`, `not_consented`.
   - `tenant_locked`: the lock covers new AND existing members; one outside refuses the whole request, and nobody is added.
   - `add_failed` (retryable): a partial add, as `{id, code, message, added, failed: [address, ...], skipped}`. One refused member does not stop the rest; `failed` lists only the refused addresses.
-- **Declared** as `joined.features.addMembers` only where it would be served right now. No frame is sent when that changes: the flag is a hint, and the answer decides.
+- **Declared** as `joined.features.addMembers` only where it would be served right now: Teams group chats, WhatsApp and Signal groups, Slack private channels. No frame is sent when that changes: the flag is a hint, and the answer decides.
+- **Unanswered.** If a bridge has not answered within 60 s, the answer is `add_failed` (or `remove_failed`), retryable, WITHOUT counts: the change may still happen. Check the members before repeating; a repeat is harmless.
 - **The reference client** offers `hub_add_members` and marks such conversations "can add members" in its connection list.
 
-**Removing members.** `removeMembers {id, conv, contacts: [address or peerId, ...]}` is an inner frame, with 1 to 249 entries: each an email address, or a peerId from the conversation's roster. The same person named twice, also once by address and once by peerId, is removed once.
+**Removing members.** `removeMembers {id, conv, contacts: [address or peerId, ...]}` is an inner frame, with 1 to 249 entries: each an email address, a phone number in `+E.164` form (WhatsApp, Signal), or a peerId from the conversation's roster. The same person named twice, also once by address and once by peerId, is removed once.
 
 - **Answer.** `removeMembersAck {id, ok, removed, notMember}`. `notMember` counts entries that were not in the chat.
 - **Refusals:** `unsupported` (not a group chat), `not_permitted` (as for `addMembers`: read-write share AND a live start grant), `read_only`, `bad_contact` (also for the account itself), `not_consented`, and `remove_failed` (retryable, partial) as `{id, code, message, removed, failed: [entry, ...], notMember}`, with `failed` naming the entries exactly as they were sent. There is no tenant lock on removal.

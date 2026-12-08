@@ -19,7 +19,8 @@ func groupServer(t *testing.T, grants ...wire.Assignment) *agenttest.Server {
 	srv := agenttest.New(t, grants...)
 	srv.AgentFeatures = map[string]json.RawMessage{"startConversation": json.RawMessage(
 		`{"accounts":[{"account":"acc-1","name":"assistant@secforge.de","channel":"teams","groups":true},` +
-			`{"account":"acc-2","name":"desk@secforge.de","channel":"mail"}]}`)}
+			`{"account":"acc-2","name":"desk@secforge.de","channel":"mail"},` +
+			`{"account":"acc-3","name":"Support","channel":"signal","groups":true}]}`)}
 	return srv
 }
 
@@ -78,6 +79,8 @@ func TestABadGroupStartIsRefusedBeforeAnythingIsSent(t *testing.T) {
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de"}, "topic": "Q4: plan"}, "cannot contain"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "A@x.de"}}, "listed twice"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "b@x.de, c@x.de"}}, "one email address"},
+		{map[string]any{"account": "acc-3", "contacts": []any{"+49 170 1234"}}, "+E.164"},
+		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "+4917012345678"}}, "Teams account, which takes email addresses only"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "b@x.de"},
 			"topic": strings.Repeat("t", 251)}, "at most 250"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "b@x.de"},
@@ -294,5 +297,96 @@ func TestMembersAreRemovedByAddressOrPeerId(t *testing.T) {
 	defer mu.Unlock()
 	if len(sent) != 2 || strings.Join(sent[0].Contacts, ",") != "a@x.de,"+peer {
 		t.Fatalf("sent: %+v", sent)
+	}
+}
+
+// On a bridge account a group takes phone numbers and peerIds, and its
+// title may hold ':', which only Teams refuses.
+func TestABridgeGroupTakesNumbersPeerIdsAndAColon(t *testing.T) {
+	srv := groupServer(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite))
+	var got wire.StartGroup
+	var mu sync.Mutex
+	srv.OnStartGroup = func(q wire.StartGroup) any {
+		mu.Lock()
+		got = q
+		mu.Unlock()
+		srv.Assign(agentGrant("conv-g", "Project", wire.AccessReadWrite))
+		return wire.GroupStarted{Type: wire.TypeGroupStarted, ID: q.ID, Conv: "conv-g"}
+	}
+	h := NewHub()
+	connectAgentForTest(t, h, srv)
+	peer := "5f0c7c1e-4a4b-4d0e-9d3e-0a1b2c3d4e5f"
+	res, _ := h.handleStartGroup(context.Background(), groupReq(map[string]any{"connection": "desk",
+		"account": "Support", "contacts": []any{"+4917012345678", peer}, "topic": "Q4: plan"}))
+	if res.IsError {
+		t.Fatalf("result: %s", textOf(res))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if got.Account != "acc-3" || got.Topic != "Q4: plan" ||
+		strings.Join(got.Contacts, ",") != "+4917012345678,"+peer {
+		t.Fatalf("request sent: %+v", got)
+	}
+}
+
+// A member change the platform has not answered yet carries no counts,
+// and the result claims nothing was done.
+func TestAnUnansweredAdditionClaimsNoCount(t *testing.T) {
+	srv := groupServer(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite))
+	srv.Features = map[string]json.RawMessage{wire.FeatureCorrelation: json.RawMessage(`{}`)}
+	srv.OnFrame = func(f agenttest.Frame) any {
+		if f.Type != wire.TypeAddMembers {
+			return nil
+		}
+		var q wire.AddMembers
+		_ = json.Unmarshal(f.Raw, &q)
+		return wire.Error{Type: wire.TypeError, ID: q.ID, Code: "add_failed", Retryable: true,
+			Message: "WhatsApp has not answered yet; the change may still happen"}
+	}
+	h := NewHub()
+	connectAgentForTest(t, h, srv)
+	name := childNamed(t, h, "conv-1").name
+	res, _ := h.handleAddMembers(context.Background(), addReq(name, []any{"+4917012345678"}, "none"))
+	text := textOf(res)
+	if !res.IsError || strings.Contains(text, "0 added") || !strings.Contains(text, "not answered yet") ||
+		!strings.Contains(text, "hub_peers") {
+		t.Fatalf("result: %s", text)
+	}
+}
+
+// A bridge group created without some people names them; a bridge start
+// with an unknown outcome offers its id, and says what to do if the
+// repeat answers the same.
+func TestABridgeGroupNamesWhoIsMissingAndAnUnknownStartKeepsItsId(t *testing.T) {
+	srv := groupServer(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite))
+	var n int
+	var mu sync.Mutex
+	srv.OnStartGroup = func(q wire.StartGroup) any {
+		mu.Lock()
+		n++
+		first := n == 1
+		mu.Unlock()
+		if first {
+			return wire.Error{Type: wire.TypeError, ID: q.ID, Code: "start_failed", Retryable: true,
+				Message: "WhatsApp did not answer"}
+		}
+		srv.Assign(agentGrant("conv-g", "Project", wire.AccessReadWrite))
+		return wire.GroupStarted{Type: wire.TypeGroupStarted, ID: q.ID, Conv: "conv-g",
+			NotAdded: []string{"+4917099999999"}}
+	}
+	h := NewHub()
+	connectAgentForTest(t, h, srv)
+	args := map[string]any{"connection": "desk", "account": "acc-3",
+		"contacts": []any{"+4917012345678", "+4917099999999"}, "topic": "Project"}
+	res, _ := h.handleStartGroup(context.Background(), groupReq(args))
+	m := regexp.MustCompile(`requestId "(group-[^"]+)"`).FindStringSubmatch(textOf(res))
+	if !res.IsError || m == nil || !strings.Contains(textOf(res), "hub_list_connections") {
+		t.Fatalf("first result: %s", textOf(res))
+	}
+	args["requestId"] = m[1]
+	res, _ = h.handleStartGroup(context.Background(), groupReq(args))
+	text := textOf(res)
+	if res.IsError || !strings.Contains(text, "WITHOUT +4917099999999") {
+		t.Fatalf("second result: %s", text)
 	}
 }

@@ -295,11 +295,13 @@ type StartGroup struct {
 }
 
 // GroupStarted answers StartGroup. Conv is the share's handle, already
-// announced by "assigned".
+// announced by "assigned". NotAdded names the contacts the group was
+// created without, exactly as sent; absent when everyone is in.
 type GroupStarted struct {
-	Type Type   `json:"type,case:strict"`
-	ID   string `json:"id,omitempty,case:strict"`
-	Conv string `json:"conv,case:strict"`
+	Type     Type     `json:"type,case:strict"`
+	ID       string   `json:"id,omitempty,case:strict"`
+	Conv     string   `json:"conv,case:strict"`
+	NotAdded []string `json:"notAdded,omitempty,case:strict"`
 }
 
 // Bounds of a group start: Teams holds 250 members, the account being one.

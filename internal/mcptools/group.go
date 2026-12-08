@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,11 +35,15 @@ func startGroupTool() mcp.Tool {
 		mcp.WithString("account", mcp.Required(), mcp.Description(
 			"The account to write in, by the name the account list shows (or its handle)")),
 		mcp.WithArray("contacts", mcp.Required(), mcp.WithStringItems(), mcp.Description(fmt.Sprintf(
-			"The people's email addresses, %d to %d, exactly as the user gave them; not the "+
-				"account's own", wire.MinGroupContacts, wire.MaxGroupContacts))),
+			"The people, %d to %d, exactly as the user gave them; not the account's own. On "+
+				"Teams email addresses; on WhatsApp and Signal phone numbers in +E.164 form "+
+				"(e.g. +4917012345678); on Slack email addresses; on WhatsApp, Signal and Slack also "+
+				"the peerId of a person seen in a conversation of that account",
+			wire.MinGroupContacts, wire.MaxGroupContacts))),
 		mcp.WithString("topic", mcp.Description(fmt.Sprintf(
-			"The group's title, at most %d characters and without \":\"; omit for none",
-			wire.MaxGroupTopic))),
+			"The group's title, at most %d characters. On Teams without \":\", and it may be "+
+				"omitted. WhatsApp, Signal and Slack require one, of at most 25, 32 and 80 "+
+				"characters", wire.MaxGroupTopic))),
 		mcp.WithString("requestId", mcp.Description(
 			"Only to repeat a start whose result told you to, with the request id it gave: the "+
 				"server then finishes or returns that same group and never creates a second one. "+
@@ -63,10 +68,6 @@ func (h *Hub) handleStartGroup(ctx context.Context, req mcp.CallToolRequest) (*m
 	if n := utf8.RuneCountInString(topic); n > wire.MaxGroupTopic {
 		return mcp.NewToolResultError(fmt.Sprintf("the topic is %d characters; at most %d",
 			n, wire.MaxGroupTopic)), nil
-	}
-	if strings.Contains(topic, ":") {
-		return mcp.NewToolResultError("nothing was started: a group's title cannot contain \":\" " +
-			"(Teams refuses it); choose another title"), nil
 	}
 	id := strings.TrimSpace(req.GetString("requestId", ""))
 	repeat := id != ""
@@ -98,6 +99,13 @@ func (h *Hub) handleStartGroup(ctx context.Context, req mcp.CallToolRequest) (*m
 		return mcp.NewToolResultError(fmt.Sprintf("%s may start one-to-one conversations only, not "+
 			"groups. %s", noticeText(accountLabel(acct)), groupAccountsNote(a.StartAccounts()))), nil
 	}
+	if acct.Channel == channelTeams && strings.Contains(topic, ":") {
+		return mcp.NewToolResultError("nothing was started: a Teams group's title cannot contain " +
+			"\":\"; choose another title"), nil
+	}
+	if msg := teamsOnlyEmail(acct, contacts); msg != "" {
+		return mcp.NewToolResultError(msg), nil
+	}
 	started, err := a.StartGroup(ctx, id, acct.Account, contacts, topic)
 	if err != nil {
 		var refused *hubconn.SearchError
@@ -107,6 +115,12 @@ func (h *Hub) handleStartGroup(ctx context.Context, req mcp.CallToolRequest) (*m
 				"did not complete (%s). Call hub_start_group again with requestId %q and the same "+
 				"arguments: that finishes this group and never creates a second one.",
 				noticeText(refused.Message), id)), nil
+		case errors.As(err, &refused) && refused.Code == "start_failed" && acct.Channel != channelTeams:
+			return mcp.NewToolResultError(fmt.Sprintf("unknown whether the group was created: the "+
+				"platform did not answer in time (%s). Call hub_start_group again with requestId %q "+
+				"and the same arguments: that returns the group if it exists. If that answers the "+
+				"same again, check hub_list_connections for the group before starting it anew "+
+				"without requestId.", noticeText(refused.Message), id)), nil
 		case errors.As(err, &refused) && refused.Code == "bad_request" && repeat:
 			return mcp.NewToolResultError(fmt.Sprintf("not started: requestId %q belongs to a start "+
 				"with other arguments (account, contacts or topic) (%s). Repeat it with exactly the "+
@@ -124,11 +138,19 @@ func (h *Hub) handleStartGroup(ctx context.Context, req mcp.CallToolRequest) (*m
 		return mcp.NewToolResultError("the group could not be started: " + noticeText(err.Error())), nil
 	}
 	conn := ag.waitForChild(started.Conv, startOpenWait)
-	who := fmt.Sprintf("a new group chat with %d people, in the name of %s", len(contacts),
-		noticeText(accountLabel(acct)))
+	who := fmt.Sprintf("a new group chat with %d people, in the name of %s",
+		len(contacts)-len(started.NotAdded), noticeText(accountLabel(acct)))
 	if repeat {
 		who = fmt.Sprintf("the group chat of request %s, in the name of %s (no second group was "+
 			"created)", id, noticeText(accountLabel(acct)))
+	}
+	if len(started.NotAdded) > 0 {
+		left := make([]string, len(started.NotAdded))
+		for i, c := range started.NotAdded {
+			left[i] = noticeText(c)
+		}
+		who += fmt.Sprintf(" (created WITHOUT %s: the platform refused them; tell the user)",
+			strings.Join(left, ", "))
 	}
 	if conn == "" {
 		return mcp.NewToolResultText(fmt.Sprintf("Started: %s. Its connection has not opened here "+
@@ -149,12 +171,15 @@ func addMembersTool() mcp.Tool {
 			"conversation, and as much of its history as you choose"),
 		connectionParam(),
 		mcp.WithArray("contacts", mcp.Required(), mcp.WithStringItems(), mcp.Description(fmt.Sprintf(
-			"The people's email addresses, 1 to %d, exactly as the user gave them",
+			"The people, 1 to %d, exactly as the user gave them: email addresses on Teams and "+
+				"Slack, phone numbers in +E.164 form (e.g. +4917012345678) on WhatsApp and Signal; "+
+				"on WhatsApp, Signal and Slack also a peerId from hub_peers",
 			wire.MaxGroupContacts))),
 		mcp.WithString("history", mcp.Required(), mcp.Description(
 			"How much of the conversation they see, for everyone added: \"none\" (from now on), "+
 				"\"all\" (everything), or a moment as ISO-8601 with an offset, e.g. "+
-				"\"2026-10-20T00:00:00+02:00\" (from then on). Ask the user when they did not say")),
+				"\"2026-10-20T00:00:00+02:00\" (from then on). WhatsApp and Signal take only "+
+				"\"none\", Slack only \"all\". Elsewhere ask the user when they did not say")),
 	)
 }
 
@@ -198,15 +223,18 @@ func (h *Hub) handleAddMembers(ctx context.Context, req mcp.CallToolRequest) (*m
 	return mcp.NewToolResultText(text), nil
 }
 
-// groupContacts checks each address and refuses duplicates, which the
-// server would refuse as bad_contact anyway.
+// groupContacts checks each entry is an email address, a phone number
+// in +E.164 form or a peerId, and refuses one named twice, which the
+// server would refuse as bad_contact anyway. Which forms an account takes
+// is the server's to judge.
 func groupContacts(raw []string, min int) ([]string, string) {
 	seen := make(map[string]bool, len(raw))
 	out := make([]string, 0, len(raw))
 	for _, c := range raw {
 		c = strings.TrimSpace(c)
-		if strings.Count(c, "@") != 1 || strings.ContainsAny(c, " ,;<>") {
-			return nil, fmt.Sprintf("each contact must be one email address, got %q", c)
+		if !isEmail(c) && !isPhone(c) && !wire.IsValidID(c) {
+			return nil, fmt.Sprintf("each contact must be one email address, one phone number "+
+				"in +E.164 form (e.g. +4917012345678) or a peerId, got %q", c)
 		}
 		key := strings.ToLower(c)
 		if seen[key] {
@@ -219,6 +247,30 @@ func groupContacts(raw []string, min int) ([]string, string) {
 		return nil, fmt.Sprintf("between %d and %d contacts, got %d", min, wire.MaxGroupContacts, len(out))
 	}
 	return out, ""
+}
+
+var phonePattern = regexp.MustCompile(`^\+[1-9][0-9]{1,14}$`)
+
+func isEmail(c string) bool {
+	return strings.Count(c, "@") == 1 && !strings.ContainsAny(c, " ,;<>")
+}
+
+// isPhone says whether c is a phone number in +E.164 form.
+func isPhone(c string) bool { return phonePattern.MatchString(c) }
+
+// teamsOnlyEmail refuses contacts other than email addresses for a Teams
+// account, which reaches people only by address; empty when all are fine.
+func teamsOnlyEmail(acct wire.StartAccount, contacts []string) string {
+	if acct.Channel != channelTeams {
+		return ""
+	}
+	for _, c := range contacts {
+		if !isEmail(c) {
+			return fmt.Sprintf("nothing was started: %s is a Teams account, which takes email "+
+				"addresses only, got %q", noticeText(accountLabel(acct)), c)
+		}
+	}
+	return ""
 }
 
 func parseMemberHistory(raw string) (hubconn.MemberHistory, string) {
@@ -247,10 +299,16 @@ func addMembersRefusal(ev hubconn.Event) string {
 	why := noticeText(ev.Text)
 	switch ev.Code {
 	case "add_failed":
+		if !ev.Counted {
+			return "not answered yet (" + why + "): the change may still happen. Check the members " +
+				"with hub_peers before repeating; calling hub_add_members again is safe, people " +
+				"already in the chat are skipped."
+		}
 		text := fmt.Sprintf("partly done: %d added", ev.Added)
 		if len(ev.Failed) == 0 {
-			return text + " (" + why + "). Calling hub_add_members again is safe; people already in " +
-				"the chat are skipped."
+			return text + " (" + why + "). The rest may still be added: check the members with " +
+				"hub_peers before repeating. Calling hub_add_members again is safe; people already " +
+				"in the chat are skipped."
 		}
 		if ev.Skipped > 0 {
 			text += ", " + membersAlready(ev.Skipped)
@@ -272,8 +330,9 @@ func addMembersRefusal(ev hubconn.Event) string {
 	case "bad_contact":
 		return "nobody was added: a contact is not a person the account can reach (" + why + ")."
 	case "bad_history":
-		return "nobody was added: the server refused the history value; a share that shows only " +
-			"part of the conversation cannot give more of it than it has (" + why + ")."
+		return "nobody was added: the server refused the history value. WhatsApp and Signal take " +
+			"only \"none\" and Slack only \"all\"; a share that shows only part of the conversation " +
+			"cannot give more of it than it has (" + why + ")."
 	case "tenant_locked":
 		return "nobody was added: someone, new or already in the chat, is outside the organisations " +
 			"this account may write to (" + why + ")."
@@ -315,8 +374,8 @@ func removeMembersTool() mcp.Tool {
 			"conversation"),
 		connectionParam(),
 		mcp.WithArray("contacts", mcp.Required(), mcp.WithStringItems(), mcp.Description(fmt.Sprintf(
-			"Who to remove, 1 to %d: each an email address, or a peerId from the conversation's "+
-				"member list (hub_peers)", wire.MaxGroupContacts))),
+			"Who to remove, 1 to %d: each an email address, a phone number in +E.164 form, or a "+
+				"peerId from the conversation's member list (hub_peers)", wire.MaxGroupContacts))),
 	)
 }
 
@@ -325,7 +384,7 @@ func (h *Hub) handleRemoveMembers(ctx context.Context, req mcp.CallToolRequest) 
 	if bad != nil {
 		return bad, nil
 	}
-	contacts, msg := removeContacts(req.GetStringSlice("contacts", nil))
+	contacts, msg := groupContacts(req.GetStringSlice("contacts", nil), 1)
 	if msg != "" {
 		return mcp.NewToolResultError(msg), nil
 	}
@@ -352,42 +411,25 @@ func (h *Hub) handleRemoveMembers(ctx context.Context, req mcp.CallToolRequest) 
 	return mcp.NewToolResultText(text), nil
 }
 
-// removeContacts checks each entry is an email address or a peerId, and
-// refuses one named twice.
-func removeContacts(raw []string) ([]string, string) {
-	seen := make(map[string]bool, len(raw))
-	out := make([]string, 0, len(raw))
-	for _, c := range raw {
-		c = strings.TrimSpace(c)
-		email := strings.Count(c, "@") == 1 && !strings.ContainsAny(c, " ,;<>")
-		if !email && !wire.IsValidID(c) {
-			return nil, fmt.Sprintf("each contact must be one email address or a peerId, got %q", c)
-		}
-		key := strings.ToLower(c)
-		if seen[key] {
-			return nil, fmt.Sprintf("%q is listed twice", c)
-		}
-		seen[key] = true
-		out = append(out, c)
-	}
-	if len(out) < 1 || len(out) > wire.MaxGroupContacts {
-		return nil, fmt.Sprintf("between 1 and %d contacts, got %d", wire.MaxGroupContacts, len(out))
-	}
-	return out, ""
-}
-
 // removeMembersRefusal says what a refused removal means; only
 // remove_failed can have removed anyone.
 func removeMembersRefusal(ev hubconn.Event) string {
 	why := noticeText(ev.Text)
 	switch ev.Code {
 	case "remove_failed":
+		if !ev.Counted {
+			return "not answered yet (" + why + "): the change may still happen. Check the members " +
+				"with hub_peers before repeating; calling hub_remove_members again is safe, people " +
+				"no longer in the chat are counted and skipped."
+		}
 		text := fmt.Sprintf("partly done: %d removed", ev.Removed)
 		if ev.NotMember > 0 {
 			text += ", " + notMembers(ev.NotMember)
 		}
 		if len(ev.Failed) == 0 {
-			return text + " (" + why + "). Calling hub_remove_members again is safe."
+			return text + " (" + why + "). The rest may still be removed: check the members with " +
+				"hub_peers before repeating. Calling hub_remove_members again is safe; people no " +
+				"longer in the chat are counted and skipped."
 		}
 		failed := make([]string, len(ev.Failed))
 		for i, f := range ev.Failed {

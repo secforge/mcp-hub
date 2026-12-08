@@ -119,6 +119,10 @@ type Event struct {
 	// remove_failed error's partial result.
 	Removed   int
 	NotMember int
+	// Counted says an add_failed or remove_failed error carried counts;
+	// without them the change is still unanswered and nothing is known
+	// to have happened.
+	Counted bool
 	// FileReady is a fileUploadReady answer.
 	FileReady *wire.FileUploadReady
 	// Approval is an approval frame's content: an answer, a close, or the
@@ -2979,12 +2983,14 @@ func decodeEvent(raw []byte) (Event, bool) {
 			CorrelationID: e.ID, Failed: e.Failed}
 		if e.Added != nil {
 			ev.Added = *e.Added
+			ev.Counted = true
 		}
 		if e.Skipped != nil {
 			ev.Skipped = *e.Skipped
 		}
 		if e.Removed != nil {
 			ev.Removed = *e.Removed
+			ev.Counted = true
 		}
 		if e.NotMember != nil {
 			ev.NotMember = *e.NotMember
