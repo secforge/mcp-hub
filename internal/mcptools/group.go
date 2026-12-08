@@ -33,7 +33,7 @@ func startGroupTool() mcp.Tool {
 		mcp.WithString("connection", mcp.Required(), mcp.Description(
 			"The agent connection's name")),
 		mcp.WithString("account", mcp.Required(), mcp.Description(
-			"The account to write in, by the name the account list shows (or its handle)")),
+			"The account to write in, exactly as the account list shows it, e.g. \"Steffen Heil (whatsapp)\"; the name alone when only one account has it")),
 		mcp.WithArray("contacts", mcp.Required(), mcp.WithStringItems(), mcp.Description(fmt.Sprintf(
 			"The people, %d to %d, exactly as the user gave them; not the account's own. On "+
 				"Teams email addresses; on WhatsApp and Signal phone numbers in +E.164 form "+

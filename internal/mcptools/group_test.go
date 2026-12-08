@@ -390,3 +390,23 @@ func TestABridgeGroupNamesWhoIsMissingAndAnUnknownStartKeepsItsId(t *testing.T) 
 		t.Fatalf("second result: %s", text)
 	}
 }
+
+// Accounts sharing a name are told apart by the label the list shows,
+// with its channel.
+func TestAnAccountIsPickedByItsListedLabel(t *testing.T) {
+	accounts := []wire.StartAccount{
+		{Account: "acc-w", Name: "Steffen Heil", Channel: "whatsapp", Groups: true},
+		{Account: "acc-s", Name: "Steffen Heil", Channel: "signal", Groups: true},
+	}
+	for want, handle := range map[string]string{
+		"Steffen Heil (whatsapp)": "acc-w", " steffen heil (signal) ": "acc-s", "acc-s": "acc-s",
+	} {
+		got, msg := pickStartAccount(accounts, want)
+		if msg != "" || got.Account != handle {
+			t.Errorf("%q: %+v %s", want, got, msg)
+		}
+	}
+	if _, msg := pickStartAccount(accounts, "Steffen Heil"); !strings.Contains(msg, "with its channel") {
+		t.Errorf("an ambiguous name: %s", msg)
+	}
+}

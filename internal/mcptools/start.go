@@ -32,7 +32,7 @@ func startConversationTool() mcp.Tool {
 		mcp.WithString("connection", mcp.Required(), mcp.Description(
 			"The agent connection's name")),
 		mcp.WithString("account", mcp.Required(), mcp.Description(
-			"The account to write in, by the name the account list shows (or its handle)")),
+			"The account to write in, exactly as the account list shows it, e.g. \"Steffen Heil (whatsapp)\"; the name alone when only one account has it")),
 		mcp.WithString("contact", mcp.Required(), mcp.Description(
 			"The person, exactly as the user gave it: on Teams one email address; on WhatsApp and "+
 				"Signal a phone number in +E.164 form (e.g. +4917012345678), on Slack an email "+
@@ -107,20 +107,28 @@ func (h *Hub) handleStartConversation(ctx context.Context, req mcp.CallToolReque
 const channelTeams = "teams"
 
 // pickStartAccount resolves what the model passed to one account: its
-// handle, or its name when exactly one account has it. Never a guess.
+// handle, its label as listed ("Name (channel)"), or its name when
+// exactly one account has it. Never a guess.
 func pickStartAccount(accounts []wire.StartAccount, want string) (wire.StartAccount, string) {
 	if len(accounts) == 0 {
 		return wire.StartAccount{}, "this agent may not start conversations in any account: the " +
 			"server granted it none"
 	}
-	var byName []wire.StartAccount
+	want = strings.TrimSpace(want)
+	var byLabel, byName []wire.StartAccount
 	for _, a := range accounts {
 		if a.Account == want {
 			return a, ""
 		}
+		if strings.EqualFold(accountLabel(a), want) {
+			byLabel = append(byLabel, a)
+		}
 		if strings.EqualFold(a.Name, want) {
 			byName = append(byName, a)
 		}
+	}
+	if len(byLabel) == 1 {
+		return byLabel[0], ""
 	}
 	if len(byName) == 1 {
 		return byName[0], ""
@@ -129,9 +137,9 @@ func pickStartAccount(accounts []wire.StartAccount, want string) (wire.StartAcco
 	for i, a := range accounts {
 		names[i] = accountLabel(a)
 	}
-	if len(byName) > 1 {
-		return wire.StartAccount{}, fmt.Sprintf("more than one account is named %q; pass its handle "+
-			"instead. The accounts: %s", want, strings.Join(names, "; "))
+	if len(byLabel) > 1 || len(byName) > 1 {
+		return wire.StartAccount{}, fmt.Sprintf("more than one account is named %q; pass it exactly "+
+			"as the list shows it, with its channel. The accounts: %s", want, strings.Join(names, "; "))
 	}
 	return wire.StartAccount{}, fmt.Sprintf("no account %q may be written in by this agent. The "+
 		"accounts it may start conversations in: %s", want, strings.Join(names, "; "))
