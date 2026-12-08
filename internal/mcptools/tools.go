@@ -2183,6 +2183,8 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 	addTool(startGroupTool(), h.handleStartGroup)
 	addTool(addMembersTool(), h.handleAddMembers)
 	addTool(removeMembersTool(), h.handleRemoveMembers)
+	addTool(addAgentTool(), h.handleAddAgent)
+	addTool(removeAgentTool(), h.handleRemoveAgent)
 	addTool(fileUploadTool(), h.handleFileUpload)
 	addTool(fileDownloadTool(), h.handleFileDownload)
 	addTool(renameTool(), h.handleRename)

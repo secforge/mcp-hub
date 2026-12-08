@@ -293,7 +293,8 @@ func (a *Agent) readLoop() {
 		case wire.TypeError:
 			var e wire.Error
 			if json.Unmarshal(raw, &e) == nil && e.ID != "" && a.answerSearch(e.ID, searchAnswer{
-				err: &SearchError{Code: e.Code, Message: e.Message, Retryable: e.Retryable, Conv: e.Conv}}) {
+				err: &SearchError{Code: e.Code, Message: e.Message, Retryable: e.Retryable, Conv: e.Conv,
+					ApprovalNeeded: approvalNeeded(e)}}) {
 				continue
 			}
 			ev, ok := decodeEvent(raw)
@@ -794,6 +795,8 @@ type SearchError struct {
 	Retryable bool
 	// Conv is the conversation a refused start is about, where one exists.
 	Conv string
+	// ApprovalNeeded is an approval_required refusal's request to place.
+	ApprovalNeeded *ApprovalNeeded
 }
 
 func (e *SearchError) Error() string {
@@ -884,7 +887,7 @@ func (a *Agent) StartAccounts() []wire.StartAccount {
 // StartConversation asks the server to open a one-to-one conversation
 // with contact in account's name and waits for its answer. A refusal comes
 // back as a *SearchError carrying the server's code.
-func (a *Agent) StartConversation(ctx context.Context, account, contact string) (wire.ConversationStarted, error) {
+func (a *Agent) StartConversation(ctx context.Context, account, contact string, proof *wire.ApprovalProof) (wire.ConversationStarted, error) {
 	ch := make(chan searchAnswer, 1)
 	a.mu.Lock()
 	if a.closed {
@@ -901,7 +904,7 @@ func (a *Agent) StartConversation(ctx context.Context, account, contact string) 
 		a.mu.Unlock()
 	}()
 	if err := a.writeFrame(wire.StartConversation{Type: wire.TypeStartConversation, ID: id,
-		Account: account, Contact: contact}); err != nil {
+		Account: account, Contact: contact, Approval: proof}); err != nil {
 		return wire.ConversationStarted{}, err
 	}
 	timer := time.NewTimer(startWait)
@@ -924,7 +927,7 @@ func (a *Agent) StartConversation(ctx context.Context, account, contact string) 
 // account's name and waits for its answer. id is the caller's: repeating
 // it gives the chat already created for it rather than a second one. A
 // refusal comes back as a *SearchError carrying the server's code.
-func (a *Agent) StartGroup(ctx context.Context, id, account string, contacts []string, topic string) (wire.GroupStarted, error) {
+func (a *Agent) StartGroup(ctx context.Context, id, account string, contacts []string, topic string, proof *wire.ApprovalProof) (wire.GroupStarted, error) {
 	ch := make(chan searchAnswer, 1)
 	a.mu.Lock()
 	if a.closed {
@@ -945,7 +948,7 @@ func (a *Agent) StartGroup(ctx context.Context, id, account string, contacts []s
 		a.mu.Unlock()
 	}()
 	if err := a.writeFrame(wire.StartGroup{Type: wire.TypeStartGroup, ID: id, Account: account,
-		Contacts: contacts, Topic: topic}); err != nil {
+		Contacts: contacts, Topic: topic, Approval: proof}); err != nil {
 		return wire.GroupStarted{}, err
 	}
 	timer := time.NewTimer(startWait)

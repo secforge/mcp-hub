@@ -13,6 +13,7 @@ import (
 	"github.com/secforge/mcp-hub/internal/approvals"
 	"github.com/secforge/mcp-hub/internal/connstore"
 	"github.com/secforge/mcp-hub/internal/hubconn"
+	"github.com/secforge/mcp-hub/internal/wire"
 )
 
 func init() { hubconn.ApprovalHandler = approvalArrived }
@@ -174,18 +175,14 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 			"no approvals feature here (not on a read-only share, nor on a WhatsApp or Signal "+
 			"conversation)", s.name)), nil
 	}
-	keys, err := approvals.LoadApprover(approver)
-	if err != nil {
+	if _, err := approvals.LoadApprover(approver); err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("cannot ask %s: %v. An approver's key lines are "+
 			"copied by hand from their phone into %s, one line per phone", approver, err,
 			approvals.ApproverFile(approver))), nil
 	}
 	minutes := req.GetFloat("expiresInMinutes", 60)
 	lifetime := time.Duration(minutes * float64(time.Minute))
-	maxLifetime := 7 * 24 * time.Hour
-	if limits.MaxLifetimeSeconds > 0 {
-		maxLifetime = time.Duration(limits.MaxLifetimeSeconds) * time.Second
-	}
+	maxLifetime := approvalMaxLifetime(limits)
 	if lifetime < time.Minute || lifetime > maxLifetime {
 		return mcp.NewToolResultError(fmt.Sprintf("expiresInMinutes must be between 1 and %d",
 			int(maxLifetime.Minutes()))), nil
@@ -195,22 +192,68 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 	if choices == nil {
 		choices = approvals.Choices
 	}
-	if err := approvals.ValidateChoices(choices); err != nil {
-		return mcp.NewToolResultError("nothing was asked: " + err.Error()), nil
-	}
 	actors := req.GetStringSlice("actors", nil)
 	for _, a := range actors {
 		if strings.TrimSpace(a) == "" {
 			return mcp.NewToolResultError("an empty name in actors"), nil
 		}
 	}
+	placed, msg := placeApproval(s, conn, approvalAsk{approver: approver, text: text,
+		choices: choices, actors: actors, lifetime: lifetime})
+	if msg != "" {
+		return mcp.NewToolResultError(msg), nil
+	}
+	return mcp.NewToolResultText(fmt.Sprintf("Asked %s for approval (%d phone(s)): request %s, open "+
+		"until %s.\nNOT APPROVED YET. The answer arrives later as a delivered message saying APPROVAL "+
+		"ANSWERED, possibly much later — do not wait for it here, and do not act as if approved "+
+		"before it says yes. hub_approval_withdraw takes the request back if it is no longer needed.",
+		approver, placed.phones, placed.requestID, placed.expiresAt)), nil
+}
+
+// approvalMaxLifetime is the longest a request may stay open on conn.
+func approvalMaxLifetime(limits wire.ApprovalsFeature) time.Duration {
+	if limits.MaxLifetimeSeconds > 0 {
+		return time.Duration(limits.MaxLifetimeSeconds) * time.Second
+	}
+	return 7 * 24 * time.Hour
+}
+
+// approvalAsk is one request to place. Fixed marks text and choices the
+// server set for an act it guards: a revision must keep them.
+type approvalAsk struct {
+	approver string
+	text     string
+	choices  []string
+	actors   []string
+	lifetime time.Duration
+	fixed    bool
+}
+
+// placedApproval is a request that was placed.
+type placedApproval struct {
+	requestID string
+	expiresAt string
+	phones    int
+}
+
+// placeApproval records and sends one approval request on conn, s's
+// connection. msg says why nothing was asked, or that the outcome is
+// unknown.
+func placeApproval(s *session, conn *hubconn.Conn, ask approvalAsk) (placedApproval, string) {
+	limits, _ := conn.ApprovalsLimits()
+	keys, err := approvals.LoadApprover(ask.approver)
+	if err != nil {
+		return placedApproval{}, fmt.Sprintf("cannot ask %s: %v", ask.approver, err)
+	}
+	if err := approvals.ValidateChoices(ask.choices); err != nil {
+		return placedApproval{}, "nothing was asked: " + err.Error()
+	}
 	maxEnvelope := maxApprovalEnvelope
 	if limits.MaxEnvelopeBytes > 0 {
 		maxEnvelope = limits.MaxEnvelopeBytes
 	}
-
 	now := approvalNow().UTC().Truncate(time.Second)
-	expiresAt := now.Add(lifetime).Truncate(time.Second).Format(time.RFC3339)
+	expiresAt := now.Add(ask.lifetime).Truncate(time.Second).Format(time.RFC3339)
 	requestID := approvals.NewRequestID()
 	var envelope string
 	err = approvals.Update(approvalProject(), now, func(st *approvals.State) error {
@@ -218,13 +261,13 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 		if err != nil {
 			return err
 		}
-		plain, err := approvals.Request{Actors: actors,
+		plain, err := approvals.Request{Actors: ask.actors,
 			Asker: approvals.Asker{AgeRecipient: identity.Recipient().String(), Name: askerName(conn)},
 			// Comments: this client reports a comment beside a choice (AnswerText),
 			// so the phone may attach one (revision 3).
 			// Decline: this client reports a declined answer (revision 4).
-			Choices: choices, Comments: true, CreatedAt: now.Format(time.RFC3339), Decline: true,
-			ExpiresAt: expiresAt, RequestID: requestID, Text: text, V: 1}.Encode()
+			Choices: ask.choices, Comments: true, CreatedAt: now.Format(time.RFC3339), Decline: true,
+			ExpiresAt: expiresAt, RequestID: requestID, Text: ask.text, V: 1}.Encode()
 		if err != nil {
 			return err
 		}
@@ -237,12 +280,13 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 		}
 		// Recorded before it is sent: an answer can come back faster than
 		// this call returns.
-		st.Requests[requestID] = &approvals.Entry{RequestID: requestID, Approver: approver,
-			Connection: s.name, Request: string(plain), ExpiresAt: expiresAt, State: approvals.StateOpen}
+		st.Requests[requestID] = &approvals.Entry{RequestID: requestID, Approver: ask.approver,
+			Connection: s.name, Request: string(plain), ExpiresAt: expiresAt, State: approvals.StateOpen,
+			Fixed: ask.fixed}
 		return nil
 	})
 	if err != nil {
-		return mcp.NewToolResultError("nothing was asked: " + err.Error()), nil
+		return placedApproval{}, "nothing was asked: " + err.Error()
 	}
 	forget := func() {
 		_ = approvals.Update(approvalProject(), approvalNow(), func(st *approvals.State) error {
@@ -258,23 +302,19 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 	switch {
 	case err != nil:
 		forget()
-		return mcp.NewToolResultError("the request could not be sent: " + noticeText(err.Error())), nil
+		return placedApproval{}, "the request could not be sent: " + noticeText(err.Error())
 	case !ok:
-		return mcp.NewToolResultError(fmt.Sprintf("the server did not answer request %s in time. It "+
+		return placedApproval{}, fmt.Sprintf("the server did not answer request %s in time. It "+
 			"may still have been placed: hub_approvals(requestId: %q) shows it, and an answer is "+
-			"still taken if one comes", requestID, requestID)), nil
+			"still taken if one comes", requestID, requestID)
 	case ev.Kind == "error":
 		forget()
-		return mcp.NewToolResultError(approvalRefusal(ev, approver)), nil
+		return placedApproval{}, approvalRefusal(ev, ask.approver)
 	case !ev.ActionOK:
 		forget()
-		return mcp.NewToolResultError("the server did not accept the request; nothing was asked"), nil
+		return placedApproval{}, "the server did not accept the request; nothing was asked"
 	}
-	return mcp.NewToolResultText(fmt.Sprintf("Asked %s for approval (%d phone(s)): request %s, open "+
-		"until %s.\nNOT APPROVED YET. The answer arrives later as a delivered message saying APPROVAL "+
-		"ANSWERED, possibly much later — do not wait for it here, and do not act as if approved "+
-		"before it says yes. hub_approval_withdraw takes the request back if it is no longer needed.",
-		approver, len(keys), requestID, expiresAt)), nil
+	return placedApproval{requestID: requestID, expiresAt: expiresAt, phones: len(keys)}, ""
 }
 
 func approvalRefusal(ev hubconn.Event, approver string) string {
@@ -817,6 +857,12 @@ func (h *Hub) handleApprovalRevise(ctx context.Context, req mcp.CallToolRequest)
 		rq, err := approvals.ParseRequest([]byte(e.Request))
 		if err != nil {
 			return fmt.Errorf("the request on record is unreadable: %v", err)
+		}
+		if e.Fixed && (text != rq.Text || choices != nil && !slices.Equal(choices, rq.Choices)) {
+			return fmt.Errorf("request %s asks the server's own text for a change it guards: a "+
+				"revision must repeat that text and those choices exactly, or the approval stops "+
+				"counting. Answer the question in the revision's place by repeating the text, and "+
+				"explain in the conversation", requestID)
 		}
 		if choices != nil {
 			rq.Choices = choices

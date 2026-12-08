@@ -1211,7 +1211,11 @@ func (ag *agentSession) childLine(s *session) string {
 		if conn.CanRemoveMembers() {
 			extra += ", can remove members (hub_remove_members)"
 		}
+		if conn.CanAddAgent() {
+			extra += ", can add agents (hub_add_agent)"
+		}
 	}
+	extra += addedAgentsText(it.AddedAgents)
 	kind := strings.TrimSpace(it.Channel + " " + it.Kind)
 	if kind != "" {
 		kind = ", " + kind

@@ -123,6 +123,13 @@ type Event struct {
 	// without them the change is still unanswered and nothing is known
 	// to have happened.
 	Counted bool
+	// AddedAgent is an addAgentAck's answer; AgentRemoved a
+	// removeAgentAck's.
+	AddedAgent   *wire.AddAgentAck
+	AgentRemoved bool
+	RemovedAgent string
+	// ApprovalNeeded is an approval_required error's request to place.
+	ApprovalNeeded *ApprovalNeeded
 	// FileReady is a fileUploadReady answer.
 	FileReady *wire.FileUploadReady
 	// Approval is an approval frame's content: an answer, a close, or the
@@ -2995,6 +3002,7 @@ func decodeEvent(raw []byte) (Event, bool) {
 		if e.NotMember != nil {
 			ev.NotMember = *e.NotMember
 		}
+		ev.ApprovalNeeded = approvalNeeded(e)
 		return ev, true
 	case wire.TypeFileUploadReady:
 		var f wire.FileUploadReady
@@ -3019,6 +3027,20 @@ func decodeEvent(raw []byte) (Event, bool) {
 		}
 		return Event{Kind: "removeMembersAck", ActionOK: a.OK, ActionOKStated: statesOK(raw),
 			Removed: a.Removed, NotMember: a.NotMember, CorrelationID: a.ID}, true
+	case wire.TypeAddAgentAck:
+		var a wire.AddAgentAck
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return Event{}, false
+		}
+		return Event{Kind: "addAgentAck", ActionOK: a.OK, ActionOKStated: statesOK(raw),
+			AddedAgent: &a, CorrelationID: a.ID}, true
+	case wire.TypeRemoveAgentAck:
+		var a wire.RemoveAgentAck
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return Event{}, false
+		}
+		return Event{Kind: "removeAgentAck", ActionOK: a.OK, ActionOKStated: statesOK(raw),
+			AgentRemoved: a.Removed, RemovedAgent: a.Agent, CorrelationID: a.ID}, true
 	case wire.TypeAddMembersAck:
 		var a wire.AddMembersAck
 		if err := json.Unmarshal(raw, &a); err != nil {

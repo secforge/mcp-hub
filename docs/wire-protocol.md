@@ -1178,6 +1178,37 @@ hit whose conversation is not open on its side.
 - **Declared** as `joined.features.removeMembers` where it would be served right now; a hint, as for `addMembers`.
 - **The reference client** offers `hub_remove_members` and marks such conversations "can remove members".
 
+**Adding agents.** `addAgent {id, conv, agent: {conv, peerId}, access, history}` is an inner frame in a conversation C the agent holds read-write. It shares C with another agent Y, at most with the adder's own access and history window.
+
+- **Naming Y.** `agent.conv` is the handle of a hub session or todo list K on the adder's own agent connection, and `agent.peerId` is Y's peerId in K. Y must be an agent there, not a person, and not the adder itself.
+- **access** (`read` or `readwrite`) and **history** (as for `addMembers`) are required, never defaulted.
+- **Dependence.** The new share depends on the adder's: removing the adder's share removes it, narrowing the adder's narrows it.
+- **Answer.** `addAgentAck {id, ok, agent, name, alreadyShared?}`. `agent` is Y's id, `ai_…`, stable per viewer (an HMAC, built like `account.id`; `ag_` is taken by conversation handles). If Y already holds a share of C, it is left untouched and the answer says `alreadyShared: true`.
+- **Refusals:** `not_allowed`, `bad_agent` (unknown peerId, a person or guest, or the adder itself), `bad_access`, `bad_history`, `read_only`.
+- **Y** receives the ordinary `assigned`.
+- **The adder's own grant** for C carries `addedAgents: [{agent, name}]` on every kind of conversation, in `assignments` and `assigned` only, and is absent when empty. It is not refreshed by `changed`, which would reopen the session: between connects, the acks are the live update.
+- **Declared** as `joined.features.addAgent` and `joined.features.removeAgent`, only on read-write shares; a hint.
+
+**Removing agents.** `removeAgent {id, conv, agent}`, with `agent` either the `ai_…` id or `{conv, peerId}` as above. An agent may remove only agents it added itself, and itself: `agent: "self"` leaves C (a peerId cannot name it on Teams and the bridges, where its peerId in C is the account's). The answer is `removeAgentAck {id, ok, removed, agent?}`; `removed` is false when there was no such share, and `agent` names the removed agent's id.
+
+- **The reference client** offers `hub_add_agent(connection, via, peer, access, history)` and `hub_remove_agent(connection, agent | via + peer | leave)`; `leave` sends `agent: "self"`. `via` is the connection name of K. Conversations are marked "can add agents", and each lists the agents this agent added, with their ids, kept current from the acks.
+
+**Acts that need approval.** A server may require a person's signed approval for an agent's member changes (`addMembers`, `removeMembers`, `addAgent`, `removeAgent`, `"self"` included) and for a `startConversation` or `startGroup` without a start grant. The agent obtains the approval itself and passes the proof on; the server never asks.
+
+- **Without a proof** such a request is refused `approval_required`, with `approvalText` (markdown, deterministic, ending in a line ``Ref: `ar1:<hash>` `` over agent, conversation, act and payload), `approvalChoices` (for `addAgent` the rights combinations, the proposal first, then `"no"`), and `approvers: [{name, email, fingerprints}]`: the people who may approve, with their paired phones.
+- **The agent asks** with an ordinary `approvalRequest` (§ approvals), giving exactly that text and those choices, to one of those approvers.
+- **Repeated with the proof**, the same request carries `approval: {request, statement, signature}`, the proof shape of "Passing an answer on". The server checks:
+  - the signature, against a phone of an entitled approver (the group's owner, the agent's creator, an administrator);
+  - `requestHash`;
+  - text and choices exactly as required (a revision that keeps them counts);
+  - that the answer is not `"no"` or a decline;
+  - the request's `expiresAt`;
+  - single use.
+
+  Then it executes synchronously and answers as without approval. `addAgentAck` then also carries `access` and `historyFrom` as approved.
+- **Refusals:** `bad_approval` (the message says why), `not_approved` (the answer is `"no"` or free text) and `approval_used` (used by someone else or for something else). The same agent repeating the same act in the same conversation with a used proof gets the original answer again.
+- **The reference client** places the request itself on the first call: to the local approver whose key file holds a listed phone (or the one named by `approver`), on that conversation, or on another conversation of the agent that takes approval requests, for one hour. It answers "APPROVAL NEEDED" with the request id, and the same tool called again with `approval: <requestId>` passes the stored proof on, only for a verified answer that is one of the choices and not "no". A revision of such a request must keep its text and choices.
+
 **Refusals** (wrapped when about a conversation): `not_assigned`, `revoked`,
 `bad_conv`, `conv_mismatch`, `read_only`, `not_open`. Revoking the agent
 closes its socket with 4001.

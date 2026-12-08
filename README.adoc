@@ -509,26 +509,38 @@ has key files for, and for one request the proof to pass on.
 key files. Valid only before expiry, only for an agent the request names, and
 only once.
 
-|`hub_start_group(connection, account, contacts, topic?, requestId?)`
+|`hub_start_group(connection, account, contacts, topic?, requestId?, approval?, approver?)`
 |Through an agent connection allowed to: create a NEW group chat with 1–249
 people (contacts as for `hub_start_conversation`) in an account's name (on Teams a title may not contain `:`; on WhatsApp,
 Signal and Slack a title is required), shared with the agent read-write with full
 history. Every call creates a new group; a `requestId` the result offers after
 an unknown outcome repeats that start without creating a second one.
 
-|`hub_add_members(connection, contacts, history)`
+|`hub_add_members(connection, contacts, history, approval?, approver?)`
 |In a group conversation the agent holds read-write (listed with "can add
 members"): add people, choosing how much history they see (`none`, `all`, or
 from an ISO-8601 moment; WhatsApp and Signal take only `none`, Slack only `all`).
 Members already in the chat are skipped.
 
-|`hub_remove_members(connection, contacts)`
+|`hub_remove_members(connection, contacts, approval?, approver?)`
 |In a group conversation the agent holds read-write (listed with "can remove
 members"): remove people, each named by email address, phone number or peerId from
 `hub_peers`. Entries not in the chat are counted and skipped; the account
 itself cannot be removed.
 
-|`hub_start_conversation(connection, account, contact)`
+|`hub_add_agent(connection, via, peer, access, history, approval?, approver?)`
+|In a conversation the agent holds read-write (listed with "can add agents"):
+share it with another agent, which the agent names by its peerId (`peer`) in a hub
+session or todo list (`via`) both agents hold. The share is at most this agent's
+own access and history, and it ends or narrows with this agent's own share. The
+result gives the added agent's id.
+
+|`hub_remove_agent(connection, agent | via + peer | leave, approval?, approver?)`
+|End a share this agent gave with `hub_add_agent`, naming the other agent by its
+id (listed per conversation by `hub_list_connections`) or by `via` and `peer`;
+with `leave: true`, this agent leaves the conversation itself.
+
+|`hub_start_conversation(connection, account, contact, approval?, approver?)`
 |Through an agent connection allowed to: open a one-to-one conversation with one
 person in an account's name: an email address on Teams and Slack, a `+E.164`
 phone number on WhatsApp and Signal, or on those three a peerId the agent has
@@ -616,6 +628,14 @@ disconnect; the result names the path.
 verifying its Ed25519 signature against the key compiled into the client.
 The running process is unchanged, so a restart is always needed.
 |===
+
+Starting conversations and groups, adding and removing people, and adding and
+removing agents may need a person's signed approval, where the server requires
+one. Then the first call does nothing but ask: it places the server's own
+request text with an approver whose key file is on this machine (or the one
+`approver` names) and returns the request id. Once the answer has arrived as
+APPROVAL ANSWERED, the same call with `approval` set to that id passes the
+signed answer on as proof, and the server carries the act out.
 
 Edit, delete, react and pin are refused up front, with the reason, against
 a server that does not declare them — an ordinary hub session has no

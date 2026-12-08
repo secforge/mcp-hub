@@ -62,6 +62,10 @@ const (
 	TypeAddMembersAck    Type = "addMembersAck"
 	TypeRemoveMembers    Type = "removeMembers"
 	TypeRemoveMembersAck Type = "removeMembersAck"
+	TypeAddAgent         Type = "addAgent"
+	TypeAddAgentAck      Type = "addAgentAck"
+	TypeRemoveAgent      Type = "removeAgent"
+	TypeRemoveAgentAck   Type = "removeAgentAck"
 	TypeFileUpload       Type = "fileUpload"
 	TypeFileUploadReady  Type = "fileUploadReady"
 
@@ -393,6 +397,28 @@ type Error struct {
 	// as they were sent.
 	Removed   *int `json:"removed,omitempty,case:strict"`
 	NotMember *int `json:"notMember,omitempty,case:strict"`
+	// ApprovalText, ApprovalChoices and Approvers come with
+	// approval_required: the request to place, word for word, and who
+	// may answer it.
+	ApprovalText    string        `json:"approvalText,omitempty,case:strict"`
+	ApprovalChoices []string      `json:"approvalChoices,omitempty,case:strict"`
+	Approvers       []ApproverRef `json:"approvers,omitempty,case:strict"`
+}
+
+// ApproverRef is a person who may approve an act, with the fingerprints
+// of their paired phones.
+type ApproverRef struct {
+	Name         string   `json:"name,omitempty,case:strict"`
+	Email        string   `json:"email,omitempty,case:strict"`
+	Fingerprints []string `json:"fingerprints,omitempty,case:strict"`
+}
+
+// ApprovalProof is a signed approval passed with the act it approves:
+// the request and statement as their exact strings, and the signature.
+type ApprovalProof struct {
+	Request   string `json:"request,case:strict"`
+	Statement string `json:"statement,case:strict"`
+	Signature string `json:"signature,case:strict"`
 }
 
 // MaxCorrelationIDLen bounds a correlation id (see Msg.ID). The value is
@@ -1678,6 +1704,7 @@ type AddMembers struct {
 	ID       string          `json:"id,omitempty,case:strict"`
 	Contacts []string        `json:"contacts,case:strict"`
 	History  json.RawMessage `json:"history,case:strict"`
+	Approval *ApprovalProof  `json:"approval,omitempty,case:strict"`
 }
 
 // FeatureRemoveMembers is declared on a conversation where removeMembers
@@ -1689,9 +1716,10 @@ const FeatureRemoveMembers = "removeMembers"
 // same person named twice counts once. Answered with RemoveMembersAck or
 // an error carrying ID.
 type RemoveMembers struct {
-	Type     Type     `json:"type,case:strict"`
-	ID       string   `json:"id,omitempty,case:strict"`
-	Contacts []string `json:"contacts,case:strict"`
+	Type     Type           `json:"type,case:strict"`
+	ID       string         `json:"id,omitempty,case:strict"`
+	Contacts []string       `json:"contacts,case:strict"`
+	Approval *ApprovalProof `json:"approval,omitempty,case:strict"`
 }
 
 // RemoveMembersAck answers RemoveMembers. NotMember counts entries that
@@ -1712,6 +1740,75 @@ type AddMembersAck struct {
 	OK      bool   `json:"ok,case:strict"`
 	Added   int    `json:"added,case:strict"`
 	Skipped int    `json:"skipped,case:strict"`
+}
+
+// FeatureAddAgent is declared on a conversation shared read-write, where
+// addAgent would be served. It is a hint; the answer to a request decides.
+const FeatureAddAgent = "addAgent"
+
+// FeatureRemoveAgent is declared where removeAgent would be served.
+const FeatureRemoveAgent = "removeAgent"
+
+// AgentPeer names an agent by a conversation both agents share (Conv, a
+// handle of the adder's agent connection) and its peerId there.
+type AgentPeer struct {
+	Conv   string `json:"conv,case:strict"`
+	PeerID string `json:"peerId,case:strict"`
+}
+
+// AddAgent shares the conversation with another agent, at most with the
+// adder's own access and history. Access ("read" or "readwrite") and
+// History ("none", "all" or {"from": …}) are required. Answered with
+// AddAgentAck or an error carrying ID.
+type AddAgent struct {
+	Type     Type            `json:"type,case:strict"`
+	ID       string          `json:"id,omitempty,case:strict"`
+	Agent    AgentPeer       `json:"agent,case:strict"`
+	Access   string          `json:"access,case:strict"`
+	History  json.RawMessage `json:"history,case:strict"`
+	Approval *ApprovalProof  `json:"approval,omitempty,case:strict"`
+}
+
+// AddAgentAck answers AddAgent. Agent is the added agent's id, stable for
+// this viewer; AlreadyShared says the agent held a share already, which
+// was left as it was.
+type AddAgentAck struct {
+	Type          Type   `json:"type,case:strict"`
+	ID            string `json:"id,omitempty,case:strict"`
+	OK            bool   `json:"ok,case:strict"`
+	Agent         string `json:"agent,omitempty,case:strict"`
+	Name          string `json:"name,omitempty,case:strict"`
+	AlreadyShared bool   `json:"alreadyShared,omitempty,case:strict"`
+	// Access and HistoryFrom are what was granted, as approved; an
+	// absent HistoryFrom means all of it.
+	Access      string `json:"access,omitempty,case:strict"`
+	HistoryFrom string `json:"historyFrom,omitempty,case:strict"`
+}
+
+// RemoveAgent ends a share this agent added. Agent is the id an
+// AddAgentAck or addedAgents gave, or an AgentPeer.
+type RemoveAgent struct {
+	Type     Type           `json:"type,case:strict"`
+	ID       string         `json:"id,omitempty,case:strict"`
+	Agent    any            `json:"agent,case:strict"`
+	Approval *ApprovalProof `json:"approval,omitempty,case:strict"`
+}
+
+// RemoveAgentAck answers RemoveAgent; Removed is false when there was no
+// such share.
+type RemoveAgentAck struct {
+	Type    Type   `json:"type,case:strict"`
+	ID      string `json:"id,omitempty,case:strict"`
+	OK      bool   `json:"ok,case:strict"`
+	Removed bool   `json:"removed,case:strict"`
+	// Agent is the removed agent's id, where the server states it.
+	Agent string `json:"agent,omitempty,case:strict"`
+}
+
+// AddedAgent is an agent this agent shared a conversation with.
+type AddedAgent struct {
+	Agent string `json:"agent,case:strict"`
+	Name  string `json:"name,omitempty,case:strict"`
 }
 
 // TodoFeature is the "todo" feature's parameters: the longest text and

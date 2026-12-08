@@ -138,6 +138,9 @@ type Entry struct {
 	QuestionSignature string `json:"questionSignature,omitempty"`
 	// Rounds are the earlier questions and revisions, oldest first.
 	Rounds []Round `json:"rounds,omitempty"`
+	// Fixed says a server set the text and choices, for an act it
+	// guards: a revision must keep them, or the answer stops counting.
+	Fixed bool `json:"fixed,omitempty"`
 }
 
 // Round is one question and the revision that answered it.

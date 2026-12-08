@@ -43,6 +43,9 @@ type approvalServer struct {
 	// only the revision that replies to it.
 	question func(rq approvals.Request, plain []byte) approvals.Signed
 
+	// other answers any other frame; nil ignores it.
+	other func(conn *websocket.Conn, typ string, raw []byte)
+
 	mu       sync.Mutex
 	requests []wire.ApprovalRequest
 	acks     []string
@@ -97,6 +100,11 @@ func (as *approvalServer) hub(w http.ResponseWriter, r *http.Request) {
 		}
 		raw, _ := json.Marshal(f)
 		switch f["type"] {
+		default:
+			if as.other != nil {
+				typ, _ := f["type"].(string)
+				as.other(conn, typ, raw)
+			}
 		case "approvalQuestionAck":
 			as.mu.Lock()
 			as.qacks = append(as.qacks, f["requestId"].(string))

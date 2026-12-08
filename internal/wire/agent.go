@@ -101,6 +101,9 @@ type Assignment struct {
 	// Account is the platform account this conversation acts as; absent
 	// where there is none, as on a hub session or a todo list.
 	Account *GrantAccount `json:"account,omitempty,case:strict"`
+	// AddedAgents are the agents this agent shared the conversation with,
+	// as of the assignment; the server does not refresh them in between.
+	AddedAgents []AddedAgent `json:"addedAgents,omitempty,case:strict"`
 }
 
 // GrantAccount names the account a shared conversation acts as. ID is
@@ -264,10 +267,11 @@ type StartAccounts struct {
 // the agent read-write with full history. Answered unwrapped with
 // ConversationStarted or an error, either carrying ID.
 type StartConversation struct {
-	Type    Type   `json:"type,case:strict"`
-	ID      string `json:"id,omitempty,case:strict"`
-	Account string `json:"account,case:strict"`
-	Contact string `json:"contact,case:strict"`
+	Type     Type           `json:"type,case:strict"`
+	ID       string         `json:"id,omitempty,case:strict"`
+	Account  string         `json:"account,case:strict"`
+	Contact  string         `json:"contact,case:strict"`
+	Approval *ApprovalProof `json:"approval,omitempty,case:strict"`
 }
 
 // ConversationStarted answers StartConversation. Conv is the share's
@@ -287,11 +291,12 @@ type ConversationStarted struct {
 // the same chat and never a second one. Answered unwrapped with
 // GroupStarted or an error, either carrying ID.
 type StartGroup struct {
-	Type     Type     `json:"type,case:strict"`
-	ID       string   `json:"id,case:strict"`
-	Account  string   `json:"account,case:strict"`
-	Contacts []string `json:"contacts,case:strict"`
-	Topic    string   `json:"topic,omitempty,case:strict"`
+	Type     Type           `json:"type,case:strict"`
+	ID       string         `json:"id,case:strict"`
+	Account  string         `json:"account,case:strict"`
+	Contacts []string       `json:"contacts,case:strict"`
+	Topic    string         `json:"topic,omitempty,case:strict"`
+	Approval *ApprovalProof `json:"approval,omitempty,case:strict"`
 }
 
 // GroupStarted answers StartGroup. Conv is the share's handle, already
