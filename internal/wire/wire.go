@@ -29,39 +29,41 @@ func IsValidID(s string) bool {
 type Type string
 
 const (
-	TypeJoined          Type = "joined"
-	TypeError           Type = "error"
-	TypeMsg             Type = "msg"
-	TypeRoster          Type = "roster"
-	TypeSendAck         Type = "sendAck"
-	TypeReactionChanged Type = "reactionChanged"
-	TypeMessageEdited   Type = "messageEdited"
-	TypeReaction        Type = "reaction"
-	TypeEdit            Type = "edit"
-	TypeReactionAck     Type = "reactionAck"
-	TypeEditAck         Type = "editAck"
-	TypeDelete          Type = "delete"
-	TypeDeleteAck       Type = "deleteAck"
-	TypeMessageDeleted  Type = "messageDeleted"
-	TypeAck             Type = "ack"
-	TypeAttachment      Type = "attachment"
-	TypeAttachmentData  Type = "attachmentData"
-	TypeMessageAfter    Type = "messageAfter"
-	TypeMessageBefore   Type = "messageBefore"
-	TypePinned          Type = "pinned"
-	TypeUnpinned        Type = "unpinned"
-	TypePin             Type = "pin"
-	TypeUnpin           Type = "unpin"
-	TypePinAck          Type = "pinAck"
-	TypeUnpinAck        Type = "unpinAck"
-	TypePins            Type = "pins"
-	TypeNoMoreMessages  Type = "noMoreMessages"
-	TypeServerStopping  Type = "serverStopping"
-	TypeItems           Type = "items"
-	TypeAddMembers      Type = "addMembers"
-	TypeAddMembersAck   Type = "addMembersAck"
-	TypeFileUpload      Type = "fileUpload"
-	TypeFileUploadReady Type = "fileUploadReady"
+	TypeJoined           Type = "joined"
+	TypeError            Type = "error"
+	TypeMsg              Type = "msg"
+	TypeRoster           Type = "roster"
+	TypeSendAck          Type = "sendAck"
+	TypeReactionChanged  Type = "reactionChanged"
+	TypeMessageEdited    Type = "messageEdited"
+	TypeReaction         Type = "reaction"
+	TypeEdit             Type = "edit"
+	TypeReactionAck      Type = "reactionAck"
+	TypeEditAck          Type = "editAck"
+	TypeDelete           Type = "delete"
+	TypeDeleteAck        Type = "deleteAck"
+	TypeMessageDeleted   Type = "messageDeleted"
+	TypeAck              Type = "ack"
+	TypeAttachment       Type = "attachment"
+	TypeAttachmentData   Type = "attachmentData"
+	TypeMessageAfter     Type = "messageAfter"
+	TypeMessageBefore    Type = "messageBefore"
+	TypePinned           Type = "pinned"
+	TypeUnpinned         Type = "unpinned"
+	TypePin              Type = "pin"
+	TypeUnpin            Type = "unpin"
+	TypePinAck           Type = "pinAck"
+	TypeUnpinAck         Type = "unpinAck"
+	TypePins             Type = "pins"
+	TypeNoMoreMessages   Type = "noMoreMessages"
+	TypeServerStopping   Type = "serverStopping"
+	TypeItems            Type = "items"
+	TypeAddMembers       Type = "addMembers"
+	TypeAddMembersAck    Type = "addMembersAck"
+	TypeRemoveMembers    Type = "removeMembers"
+	TypeRemoveMembersAck Type = "removeMembersAck"
+	TypeFileUpload       Type = "fileUpload"
+	TypeFileUploadReady  Type = "fileUploadReady"
 
 	TypeApprovalRequest     Type = "approvalRequest"
 	TypeApprovalRequestAck  Type = "approvalRequestAck"
@@ -386,6 +388,11 @@ type Error struct {
 	Added   *int     `json:"added,omitempty,case:strict"`
 	Skipped *int     `json:"skipped,omitempty,case:strict"`
 	Failed  []string `json:"failed,omitempty,case:strict"`
+	// Removed and NotMember report a partly done removeMembers
+	// (remove_failed), with Failed naming the entries not removed exactly
+	// as they were sent.
+	Removed   *int `json:"removed,omitempty,case:strict"`
+	NotMember *int `json:"notMember,omitempty,case:strict"`
 }
 
 // MaxCorrelationIDLen bounds a correlation id (see Msg.ID). The value is
@@ -1671,6 +1678,30 @@ type AddMembers struct {
 	ID       string          `json:"id,omitempty,case:strict"`
 	Contacts []string        `json:"contacts,case:strict"`
 	History  json.RawMessage `json:"history,case:strict"`
+}
+
+// FeatureRemoveMembers is declared on a conversation where removeMembers
+// would be served right now, under the same conditions as addMembers.
+const FeatureRemoveMembers = "removeMembers"
+
+// RemoveMembers removes Contacts (1 to MaxGroupContacts entries, each an
+// email address or a peerId from the roster) from the conversation. The
+// same person named twice counts once. Answered with RemoveMembersAck or
+// an error carrying ID.
+type RemoveMembers struct {
+	Type     Type     `json:"type,case:strict"`
+	ID       string   `json:"id,omitempty,case:strict"`
+	Contacts []string `json:"contacts,case:strict"`
+}
+
+// RemoveMembersAck answers RemoveMembers. NotMember counts entries that
+// were not in the chat.
+type RemoveMembersAck struct {
+	Type      Type   `json:"type,case:strict"`
+	ID        string `json:"id,omitempty,case:strict"`
+	OK        bool   `json:"ok,case:strict"`
+	Removed   int    `json:"removed,case:strict"`
+	NotMember int    `json:"notMember,case:strict"`
 }
 
 // AddMembersAck answers AddMembers. Skipped counts contacts who were

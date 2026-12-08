@@ -48,3 +48,21 @@ func (c *Conn) AddMembers(contacts []string, history MemberHistory) (Event, bool
 		return wire.AddMembers{Type: wire.TypeAddMembers, ID: id, Contacts: contacts, History: h}
 	})
 }
+
+// CanRemoveMembers reports whether the server declares, right now, that it
+// would remove members here. It is a hint: the answer to a request decides.
+func (c *Conn) CanRemoveMembers() bool { return c.HasFeature(wire.FeatureRemoveMembers) }
+
+// RemoveMembers removes contacts (email addresses or roster peerIds) from
+// the conversation and waits for the answer: a "removeMembersAck", or an
+// "error" carrying the server's code (and, on remove_failed, what was and
+// was not removed).
+func (c *Conn) RemoveMembers(contacts []string) (Event, bool, error) {
+	if len(contacts) == 0 || len(contacts) > wire.MaxGroupContacts {
+		return Event{}, false, fmt.Errorf("between 1 and %d contacts may be removed at once, got %d",
+			wire.MaxGroupContacts, len(contacts))
+	}
+	return c.awaitAnswer("removeMembersAck", func(id string) any {
+		return wire.RemoveMembers{Type: wire.TypeRemoveMembers, ID: id, Contacts: contacts}
+	})
+}

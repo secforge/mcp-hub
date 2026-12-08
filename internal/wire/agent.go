@@ -304,7 +304,7 @@ type GroupStarted struct {
 
 // Bounds of a group start: Teams holds 250 members, the account being one.
 const (
-	MinGroupContacts = 2
+	MinGroupContacts = 1
 	MaxGroupContacts = 249
 	MaxGroupTopic    = 250
 )

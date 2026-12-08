@@ -115,6 +115,10 @@ type Event struct {
 	Added   int
 	Skipped int
 	Failed  []string
+	// Removed and NotMember are a removeMembersAck's counts, or a
+	// remove_failed error's partial result.
+	Removed   int
+	NotMember int
 	// FileReady is a fileUploadReady answer.
 	FileReady *wire.FileUploadReady
 	// Approval is an approval frame's content: an answer, a close, or the
@@ -2979,6 +2983,12 @@ func decodeEvent(raw []byte) (Event, bool) {
 		if e.Skipped != nil {
 			ev.Skipped = *e.Skipped
 		}
+		if e.Removed != nil {
+			ev.Removed = *e.Removed
+		}
+		if e.NotMember != nil {
+			ev.NotMember = *e.NotMember
+		}
 		return ev, true
 	case wire.TypeFileUploadReady:
 		var f wire.FileUploadReady
@@ -2996,6 +3006,13 @@ func decodeEvent(raw []byte) (Event, bool) {
 		}
 		return Event{Kind: "agentUpgradeAck", ActionOK: a.OK, ActionOKStated: statesOK(raw),
 			CorrelationID: a.ID, Upgrade: &a}, true
+	case wire.TypeRemoveMembersAck:
+		var a wire.RemoveMembersAck
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return Event{}, false
+		}
+		return Event{Kind: "removeMembersAck", ActionOK: a.OK, ActionOKStated: statesOK(raw),
+			Removed: a.Removed, NotMember: a.NotMember, CorrelationID: a.ID}, true
 	case wire.TypeAddMembersAck:
 		var a wire.AddMembersAck
 		if err := json.Unmarshal(raw, &a); err != nil {

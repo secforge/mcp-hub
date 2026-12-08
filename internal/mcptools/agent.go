@@ -1208,6 +1208,9 @@ func (ag *agentSession) childLine(s *session) string {
 		if conn.CanAddMembers() {
 			extra += ", can add members (hub_add_members)"
 		}
+		if conn.CanRemoveMembers() {
+			extra += ", can remove members (hub_remove_members)"
+		}
 	}
 	kind := strings.TrimSpace(it.Channel + " " + it.Kind)
 	if kind != "" {

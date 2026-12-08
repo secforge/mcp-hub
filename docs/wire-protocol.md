@@ -1146,7 +1146,7 @@ hit whose conversation is not open on its side.
 
 **Starting a group.** Where an account item carries `groups: true`, the agent may also create group chats in that account's name. A group is its own frame, never a variant of the 1:1.
 
-- **Request.** `startGroup {id, account, contacts: [address, ...], topic?}` with 2 to 249 contacts (Teams holds 250 members, the account being one). The topic is at most 250 characters after trimming, and an empty one counts as absent.
+- **Request.** `startGroup {id, account, contacts: [address, ...], topic?}` with 1 to 249 contacts (Teams holds 250 members, the account being one; a group of the account and one person is a group chat, unlike a 1:1). The topic is at most 250 characters after trimming, must not contain `:` (Microsoft Graph refuses it; the server answers `bad_topic`), and an empty one counts as absent.
 - **Answer.** `groupStarted {id, conv}`, sent after the group's `assigned`. It has no `existing`: every `startGroup` creates a NEW chat.
 - **`id` is required** (`bad_request` without it). The server binds a created chat to (agent, id) for 24 hours, persisted. A repeat with the same id gets the same `conv` and never a second group. A repeat while the first is still running answers `start_incomplete`. A refusal is not stored: it releases the id, so a retry with the same id tries again. A repeated id must ask for the same group (the same account and topic, the contacts in any order), otherwise `bad_request`.
 - **Refusals** are those of `startConversation`, plus `bad_topic`; `not_allowed` cannot occur. On `start_incomplete`, the error is `error {id, code, message, conv?}`, with `conv` set once the share exists. A repeat with the same id finishes it.
@@ -1164,6 +1164,13 @@ hit whose conversation is not open on its side.
   - `add_failed` (retryable): a partial add, as `{id, code, message, added, failed: [address, ...], skipped}`. One refused member does not stop the rest; `failed` lists only the refused addresses.
 - **Declared** as `joined.features.addMembers` only where it would be served right now. No frame is sent when that changes: the flag is a hint, and the answer decides.
 - **The reference client** offers `hub_add_members` and marks such conversations "can add members" in its connection list.
+
+**Removing members.** `removeMembers {id, conv, contacts: [address or peerId, ...]}` is an inner frame, with 1 to 249 entries: each an email address, or a peerId from the conversation's roster. The same person named twice, also once by address and once by peerId, is removed once.
+
+- **Answer.** `removeMembersAck {id, ok, removed, notMember}`. `notMember` counts entries that were not in the chat.
+- **Refusals:** `unsupported` (not a group chat), `not_permitted` (as for `addMembers`: read-write share AND a live start grant), `read_only`, `bad_contact` (also for the account itself), `not_consented`, and `remove_failed` (retryable, partial) as `{id, code, message, removed, failed: [entry, ...], notMember}`, with `failed` naming the entries exactly as they were sent. There is no tenant lock on removal.
+- **Declared** as `joined.features.removeMembers` where it would be served right now; a hint, as for `addMembers`.
+- **The reference client** offers `hub_remove_members` and marks such conversations "can remove members".
 
 **Refusals** (wrapped when about a conversation): `not_assigned`, `revoked`,
 `bad_conv`, `conv_mismatch`, `read_only`, `not_open`. Revoking the agent

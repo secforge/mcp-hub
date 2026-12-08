@@ -74,7 +74,8 @@ func TestABadGroupStartIsRefusedBeforeAnythingIsSent(t *testing.T) {
 		want string
 	}{
 		{map[string]any{"account": "acc-2", "contacts": []any{"a@x.de", "b@x.de"}}, "one-to-one conversations only"},
-		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de"}}, "between 2 and 249"},
+		{map[string]any{"account": "acc-1", "contacts": []any{}}, "between 1 and 249"},
+		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de"}, "topic": "Q4: plan"}, "cannot contain"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "A@x.de"}}, "listed twice"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "b@x.de, c@x.de"}}, "one email address"},
 		{map[string]any{"account": "acc-1", "contacts": []any{"a@x.de", "b@x.de"},
@@ -235,5 +236,63 @@ func TestARepeatedIdWithOtherArgumentsSaysSo(t *testing.T) {
 		"account": "acc-1", "contacts": []any{"a@x.de", "b@x.de"}, "requestId": "group-1"}))
 	if !res.IsError || !strings.Contains(textOf(res), "belongs to a start with other arguments") {
 		t.Fatalf("result: %s", textOf(res))
+	}
+}
+
+func TestMembersAreRemovedByAddressOrPeerId(t *testing.T) {
+	srv := groupServer(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite))
+	srv.Features = map[string]json.RawMessage{wire.FeatureRemoveMembers: json.RawMessage(`true`),
+		wire.FeatureCorrelation: json.RawMessage(`{}`)}
+	var sent []wire.RemoveMembers
+	var mu sync.Mutex
+	srv.OnFrame = func(f agenttest.Frame) any {
+		if f.Type != wire.TypeRemoveMembers {
+			return nil
+		}
+		var q wire.RemoveMembers
+		_ = json.Unmarshal(f.Raw, &q)
+		mu.Lock()
+		sent = append(sent, q)
+		n := len(sent)
+		mu.Unlock()
+		if n == 1 {
+			return wire.RemoveMembersAck{Type: wire.TypeRemoveMembersAck, ID: q.ID, OK: true, Removed: 1, NotMember: 1}
+		}
+		removed, notMember := 1, 0
+		return wire.Error{Type: wire.TypeError, ID: q.ID, Code: "remove_failed", Message: "Graph refused one",
+			Retryable: true, Removed: &removed, NotMember: &notMember, Failed: []string{q.Contacts[1]}}
+	}
+	h := NewHub()
+	connectAgentForTest(t, h, srv)
+	name := childNamed(t, h, "conv-1").name
+	res, _ := h.handleListConnections(context.Background(), mcp.CallToolRequest{})
+	if !strings.Contains(textOf(res), "can remove members (hub_remove_members)") {
+		t.Fatalf("the listing does not say members can be removed:\n%s", textOf(res))
+	}
+	peer := "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+	req := func(contacts ...any) mcp.CallToolRequest {
+		return groupReq(map[string]any{"connection": name, "contacts": contacts})
+	}
+	res, _ = h.handleRemoveMembers(context.Background(), req("a@x.de", peer))
+	if res.IsError || !strings.Contains(textOf(res), "Removed 1") || !strings.Contains(textOf(res), "1 was not a member") {
+		t.Fatalf("result: %s", textOf(res))
+	}
+	res, _ = h.handleRemoveMembers(context.Background(), req("a@x.de", "b@x.de"))
+	if !res.IsError || !strings.Contains(textOf(res), "1 removed") || !strings.Contains(textOf(res), "NOT removed: b@x.de") {
+		t.Fatalf("partial: %s", textOf(res))
+	}
+	before := len(srv.Frames("conv-1"))
+	for _, bad := range [][]any{{}, {"not an address"}, {"a@x.de", "A@x.de"}} {
+		if res, _ := h.handleRemoveMembers(context.Background(), req(bad...)); !res.IsError {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	if len(srv.Frames("conv-1")) != before {
+		t.Fatal("a refused-locally removal was sent")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sent) != 2 || strings.Join(sent[0].Contacts, ",") != "a@x.de,"+peer {
+		t.Fatalf("sent: %+v", sent)
 	}
 }
