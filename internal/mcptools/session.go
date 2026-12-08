@@ -32,6 +32,10 @@ import (
 // derived, and never reused while a connection holds it — see Hub.open.
 type session struct {
 	name string
+	// settling counts confirms running in the background, which write the
+	// stored read position; hub_disconnect waits until it is zero, so none
+	// lands after the connection was given up or forgotten.
+	settling settleCount
 	// ownEchoes says the reader asked, at hub_connect, to be delivered a
 	// link's echo of what this connection itself sent.
 	ownEchoes bool
@@ -912,4 +916,40 @@ func (s *session) persistConnectedIfStillHolding(conn *hubconn.Conn, gen int, ta
 	}
 	_ = connstore.Upsert(target, entry)
 	return true
+}
+
+// settleCount counts background work and waits for it to end. Unlike a
+// WaitGroup it may be added to while someone waits, as a confirm that
+// settles another does.
+type settleCount struct {
+	mu   sync.Mutex
+	n    int
+	idle *sync.Cond
+}
+
+func (c *settleCount) start() {
+	c.mu.Lock()
+	c.n++
+	c.mu.Unlock()
+}
+
+func (c *settleCount) done() {
+	c.mu.Lock()
+	c.n--
+	if c.n == 0 && c.idle != nil {
+		c.idle.Broadcast()
+	}
+	c.mu.Unlock()
+}
+
+// wait returns once nothing counted is running.
+func (c *settleCount) wait() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.idle == nil {
+		c.idle = sync.NewCond(&c.mu)
+	}
+	for c.n > 0 {
+		c.idle.Wait()
+	}
 }

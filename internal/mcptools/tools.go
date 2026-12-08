@@ -4639,6 +4639,10 @@ func (h *Hub) handleDisconnect(ctx context.Context, req mcp.CallToolRequest) (*m
 	if w != nil {
 		w.Detach(name, "you disconnected it")
 	}
+	if conn != nil {
+		conn.Close()
+	}
+	s.settling.wait()
 	if conn == nil {
 		// A reconnect may have been pending for a connection that is no
 		// longer wanted. Cancelling it is the whole point of asking to
@@ -4653,7 +4657,6 @@ func (h *Hub) handleDisconnect(ctx context.Context, req mcp.CallToolRequest) (*m
 		}
 		return s.notConnected(), nil
 	}
-	conn.Close()
 	if target != (connstore.Target{}) {
 		// Clearing the mark is what says this was given up ON PURPOSE. A
 		// later run reports whatever is still marked held, and must not

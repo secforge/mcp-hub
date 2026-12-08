@@ -341,7 +341,11 @@ func (s *session) settleFront() {
 	if conn == nil {
 		return
 	}
-	go func() { _, _ = s.confirmCursor(conn, last) }()
+	s.settling.start()
+	go func() {
+		defer s.settling.done()
+		_, _ = s.confirmCursor(conn, last)
+	}()
 }
 
 // copiesConfirmed follows a confirm of cursor on from: copies held
