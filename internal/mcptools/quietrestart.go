@@ -207,6 +207,11 @@ func (s *session) restartFlush() {
 		n.timer = nil
 	}
 	n.mu.Unlock()
+	if body == "" && cursor == "" {
+		// Only joins and leaves nobody asked for, settled above: there is
+		// nothing to say.
+		return
+	}
 	if !act {
 		// Read only with the next tool result, which can be much later:
 		// the member list says when it was true.
@@ -219,8 +224,8 @@ func (s *session) restartFlush() {
 			body = strings.Replace(body, here, dated, 1)
 		}
 		if cursor != "" {
-			body += "\nThese end at cursor " + cursor + "; confirm it with hub_confirm " +
-				"along with whatever you confirm next."
+			body = strings.TrimPrefix(body+"\nThese end at cursor "+cursor+"; confirm it with "+
+				"hub_confirm along with whatever you confirm next.", "\n")
 		}
 		s.note(body)
 		return

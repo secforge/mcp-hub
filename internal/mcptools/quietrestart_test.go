@@ -427,3 +427,21 @@ func TestARestartWithOnlyUnwantedJoinsAndLeavesAsksNoConfirm(t *testing.T) {
 		t.Fatalf("the notice asks the reader to confirm unwanted joins and leaves:\n%s", note)
 	}
 }
+
+// A conversation of an agent connection has no line of its own about the
+// restart; when only joins and leaves nobody asked for arrived, its notice
+// would be empty, and an empty notice is not said at all.
+func TestAnEmptyRestartNoticeSaysNothing(t *testing.T) {
+	h := NewHub()
+	s := &session{name: "agents", hub: h}
+	s.restartArm()
+	s.restartLead("")
+	s.restartSkipped("p1")
+	s.restartFlush()
+	if note := h.takeAutoReconnectNote(); note != "" {
+		t.Fatalf("an empty notice was said: %q", note)
+	}
+	if s.restartActive() {
+		t.Fatal("the notice is still gathering")
+	}
+}
