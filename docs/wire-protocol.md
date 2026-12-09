@@ -1178,11 +1178,11 @@ hit whose conversation is not open on its side.
 - **Declared** as `joined.features.removeMembers` where it would be served right now; a hint, as for `addMembers`.
 - **The reference client** offers `hub_remove_members` and marks such conversations "can remove members".
 
-**Adding agents.** `addAgent {id, conv, agent: {conv, peerId}, access, history}` is an inner frame in a conversation C the agent holds read-write. It shares C with another agent Y, at most with the adder's own access and history window.
+**Adding agents.** `addAgent {id, conv, agent: {conv, peerId}, access, history}` is an inner frame in a conversation C the agent holds read-write. It shares C with another agent Y.
 
 - **Naming Y.** `agent.conv` is the handle of a hub session or todo list K on the adder's own agent connection, and `agent.peerId` is Y's peerId in K. Y must be an agent there, not a person, and not the adder itself.
 - **access** (`read` or `readwrite`) and **history** (as for `addMembers`) are required, never defaulted.
-- **Dependence.** The new share depends on the adder's: removing the adder's share removes it, narrowing the adder's narrows it.
+- **Independence.** Where approval is required, the approver picks access and history from the offered choices, within the approver's own rights, and becomes the granter: the new share stands on its own, and nothing ties it to the adder's share.
 - **Answer.** `addAgentAck {id, ok, agent, name, alreadyShared?}`. `agent` is Y's id, `ai_…`, stable per viewer (an HMAC, built like `account.id`; `ag_` is taken by conversation handles). If Y already holds a share of C, it is left untouched and the answer says `alreadyShared: true`.
 - **Refusals:** `not_allowed`, `bad_agent` (unknown peerId, a person or guest, or the adder itself), `bad_access`, `bad_history`, `read_only`.
 - **Y** receives the ordinary `assigned`.

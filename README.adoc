@@ -531,9 +531,10 @@ itself cannot be removed.
 |`hub_add_agent(connection, via, peer, access, history, approval?, approver?)`
 |In a conversation the agent holds read-write (listed with "can add agents"):
 share it with another agent, which the agent names by its peerId (`peer`) in a hub
-session or todo list (`via`) both agents hold. The share is at most this agent's
-own access and history, and it ends or narrows with this agent's own share. The
-result gives the added agent's id.
+session or todo list (`via`) both agents hold. `access` and `history` are a
+proposal: where approval is required, the approver picks what is granted, within
+the approver's own rights, and the share stands on its own, apart from this
+agent's. The result gives the added agent's id and what was granted.
 
 |`hub_remove_agent(connection, agent | via + peer | leave, approval?, approver?)`
 |End a share this agent gave with `hub_add_agent`, naming the other agent by its
