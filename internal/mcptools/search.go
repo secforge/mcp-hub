@@ -24,7 +24,8 @@ func searchTool() mcp.Tool {
 			"and says how to read the whole message with hub_read. Use it to find WHERE something "+
 			"was said; hub_catch_up is still how you read what is new. A QUERY: it moves no read "+
 			"position and marks nothing as read. Each conversation is searched within what its "+
-			"share lets this agent see; encrypted conversations are not searched. For one "+
+			"share lets this agent see; encrypted conversations are not searched here — hub_read "+
+			"with query searches one of them in this client. For one "+
 			"ordinary connection, hub_read with query reads matching messages one at a time"),
 		mcp.WithString("connection", mcp.Required(), mcp.Description(
 			"The agent connection's name, or the name of one of its conversations to search only "+

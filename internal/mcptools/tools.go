@@ -2311,7 +2311,10 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 				"Only consider messages whose text contains this. Two characters minimum. This "+
 					"is a filtered READ, not a search: still one message at a time, still oldest "+
 					"first, no ranking and no best-match. If you want the best match rather than "+
-					"the next one, that is a different question and this is the wrong tool")),
+					"the next one, that is a different question and this is the wrong tool. In an "+
+					"end-to-end encrypted conversation this client searches itself, ignoring case, "+
+					"since the server holds only ciphertext: it reads up to 2000 messages per "+
+					"match and says where to continue when it stops sooner")),
 		),
 		h.handleRead,
 	)
@@ -4995,7 +4998,20 @@ func (h *Hub) handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		Sender: req.GetString("sender", ""),
 		Query:  req.GetString("query", ""),
 	}
-	if msg := checkFilterSupport(conn, filter, feature); msg != "" {
+	// AN ENCRYPTED CONVERSATION is searched here: the server holds only
+	// ciphertext and refuses a query, while this client opens every
+	// message it reads. The walk asks the server without the query and
+	// keeps what matches; filter keeps the query for what is reported.
+	var local *localQuery
+	if enc, haveKey := conn.Encrypted(); enc && haveKey && filter.Query != "" {
+		local = &localQuery{query: filter.Query}
+		serverFilter := filter
+		serverFilter.Query = ""
+		if msg := checkFilterSupport(conn, serverFilter, feature); msg != "" {
+			return mcp.NewToolResultError(msg), nil
+		}
+		request = local.wrap(request, serverFilter)
+	} else if msg := checkFilterSupport(conn, filter, feature); msg != "" {
 		return mcp.NewToolResultError(msg), nil
 	}
 
@@ -5060,6 +5076,11 @@ func (h *Hub) handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		if ev.Kind == "noMoreMessages" {
 			break
 		}
+		if ev.Kind == localScanLimit {
+			cutShort = fmt.Sprintf("this client searched %d encrypted message(s) after the last "+
+				"match without finding another", local.scanned)
+			break
+		}
 		events = append(events, ev)
 		spent += len(ev.Text)
 		// A message with no cursor cannot anchor the next step, so the
@@ -5097,6 +5118,17 @@ func (h *Hub) handleRead(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 			"START of the conversation, or of the history you are allowed to see"
 	}
 	cont := fmt.Sprintf("cursor %s as %s", walkEnd.Cursor, nextParam)
+	if local != nil && local.lastCursor != "" {
+		// Past the last match: what lies between was searched already.
+		cont = fmt.Sprintf("cursor %s as %s", local.lastCursor, nextParam)
+	}
+	if ev.Kind == localScanLimit && len(events) == 0 {
+		return mcp.NewToolResultText(fmt.Sprintf("NO MATCH YET, NOT A COMPLETE ANSWER: this "+
+			"conversation is end-to-end encrypted, so this client searched it itself, and %d "+
+			"message(s) from %s contain no %q. The search stopped there to bound one call; "+
+			"continue with %s and the same query.", local.scanned, describeAnchor(start),
+			local.query, cont)), nil
+	}
 	if ev.Kind == "error" && len(events) == 0 {
 		// bad_filter and bad_anchor name different halves of the request,
 		// and saying which is what stops a retry fixing the part that was

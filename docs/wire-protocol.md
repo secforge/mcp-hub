@@ -1077,7 +1077,9 @@ declaring `encryption` for it is refused, never joined in the clear.
 **Refusals.** `encryption_required` (plaintext `text` or attachment name in
 an encrypted session), `bad_mid` (wrong `mid` or `rev` on an edit),
 `encryption_not_enabled` (`enc` in a plain session), and `unsupported` for
-a `query` filter, since the server cannot search ciphertext. The server never
+a `query` filter, since the server cannot search ciphertext. The reference
+client therefore never sends one there: it reads without it and matches the
+opened text itself. The server never
 renders, recodes or derives text from a sealed body: no reply previews, no
 mention substrings.
 

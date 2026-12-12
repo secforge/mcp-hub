@@ -476,6 +476,8 @@ newest first, at most 20 hits per call. Each hit names its conversation's
 connection, the sender, the time and a snippet, marked untrusted, with the
 `hub_read` call that reads the whole message. Naming one conversation as
 `connection` searches only that one. Needs a server that declares search.
+Encrypted conversations are not searched here; `hub_read` with `query` searches
+one of them in the client.
 
 |`hub_file_upload(connection, path, keepDays?)`
 |Where the server offers one-time files: encrypt a local file (up to 1 GB) with a
@@ -616,7 +618,11 @@ store a conversation out of time order). A query: it moves no read position. The
 read and whether it reached the start or end of the conversation, as opposed to
 the server not answering. `compact` gives one line per message (time, sender,
 text; the cursor only on the first and last); `toFile: true` (a boolean, not a path) writes the messages to a new file the client names and returns
-its path, for reads of up to 2000 messages that would not arrive whole.
+its path, for reads of up to 2000 messages that would not arrive whole. In an
+end-to-end encrypted conversation the server holds only ciphertext, so the
+client applies `query` itself, ignoring case: it reads without the query, opens
+each message and keeps the matches, reading at most 2000 messages per match and
+naming the cursor to continue from when it stops sooner.
 
 |`hub_receive(connection)`, `hub_wait(connection)`
 |Pull delivery: drain buffered events, or block until the next one. Only
