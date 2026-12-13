@@ -1,6 +1,7 @@
 package mcptools
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,8 +9,169 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/secforge/mcp-hub/internal/agenttest"
 	"github.com/secforge/mcp-hub/internal/connstore"
+	"github.com/secforge/mcp-hub/internal/wire"
 )
+
+// failRestoreConnects makes every connect the restore tries fail without
+// dialling, for the tests about what is said when one cannot be reopened.
+func failRestoreConnects(t *testing.T) {
+	t.Helper()
+	prev := restoreConnect
+	restoreConnect = func(*Hub, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultError("refused in test\nsecond line"), nil
+	}
+	t.Cleanup(func() { restoreConnect = prev })
+}
+
+// A connection a previous run held open is opened again, under the name,
+// link and delivery choices it had, and the model is told it is open and
+// still has to be caught up on.
+func TestAPreviousRunsConnectionIsReopenedAsItWas(t *testing.T) {
+	t.Setenv("MCP_HUB_PROJECT_DIR", t.TempDir())
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	target := connstore.Target{Link: "wss://example/hub/join#restore", Project: connstore.CurrentProject()}
+	if err := connstore.Upsert(target, connstore.Entry{
+		LocalName: "relay", Name: "mcp-hub", Connected: true, Presence: true, OwnEchoes: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	prev := restoreConnect
+	restoreConnect = func(_ *Hub, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		got = append(got, req.GetArguments())
+		return mcp.NewToolResultText("connected"), nil
+	}
+	t.Cleanup(func() { restoreConnect = prev })
+
+	h := &Hub{}
+	h.reportAbandonedConnections()
+	h.waitRestore()
+	if len(got) != 1 {
+		t.Fatalf("connects: %v", got)
+	}
+	args := got[0]
+	if args["as"] != "relay" || args["link"] != target.Link || args["presence"] != true || args["ownEchoes"] != true {
+		t.Fatalf("connect arguments: %v", args)
+	}
+	note := h.takeAutoReconnectNote()
+	if !strings.Contains(note, "RECONNECTED") || !strings.Contains(note, "relay") ||
+		!strings.Contains(note, "hub_catch_up") || strings.Contains(note, "NOT") {
+		t.Fatalf("note: %s", note)
+	}
+	if len(h.previousRun) != 0 || h.restoring {
+		t.Fatalf("previousRun=%v restoring=%v", h.previousRun, h.restoring)
+	}
+}
+
+// A connection without a stored name cannot be reopened under the name
+// the model knows it by, so it is named in the notice as before.
+func TestAConnectionWithoutANameIsReportedNotReopened(t *testing.T) {
+	t.Setenv("MCP_HUB_PROJECT_DIR", t.TempDir())
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	target := connstore.Target{Link: "wss://example/hub/join#nameless", Project: connstore.CurrentProject()}
+	if err := connstore.Upsert(target, connstore.Entry{Topic: "Ops", Connected: true}); err != nil {
+		t.Fatal(err)
+	}
+	prev := restoreConnect
+	restoreConnect = func(*Hub, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t.Error("a connection without a name was dialled")
+		return mcp.NewToolResultText("connected"), nil
+	}
+	t.Cleanup(func() { restoreConnect = prev })
+	h := &Hub{}
+	h.reportAbandonedConnections()
+	h.waitRestore()
+	if note := h.takeAutoReconnectNote(); !strings.Contains(note, "Ops") || !strings.Contains(note, "NOT restored") {
+		t.Fatalf("note: %s", note)
+	}
+}
+
+// A hub_connect the model makes while the restore runs waits for it, so
+// the two never race for one name.
+func TestAHubConnectWaitsForTheRestore(t *testing.T) {
+	t.Setenv("MCP_HUB_PROJECT_DIR", t.TempDir())
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	target := connstore.Target{Link: "wss://example/hub/join#wait", Project: connstore.CurrentProject()}
+	if err := connstore.Upsert(target, connstore.Entry{LocalName: "relay", Connected: true}); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	prev := restoreConnect
+	restoreConnect = func(*Hub, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		<-release
+		return mcp.NewToolResultError("refused in test"), nil
+	}
+	t.Cleanup(func() { restoreConnect = prev })
+	h := NewHub()
+	h.reportAbandonedConnections()
+	if _, err := h.session("relay"); err == nil || !strings.Contains(err.Error(), "reconnecting") {
+		t.Fatalf("a call naming a connection during the restore: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		h.handleConnect(context.Background(), mcp.CallToolRequest{})
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("hub_connect went ahead while the restore was running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("hub_connect still waiting after the restore ended")
+	}
+}
+
+// End to end: an agent connection the previous run held comes back with
+// its conversations, its presence choice and its name.
+func TestAnAgentConnectionComesBackAfterARestart(t *testing.T) {
+	srv := agenttest.New(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite))
+	t.Setenv("MCP_HUB_PROJECT_DIR", "/agent-test/"+t.Name())
+	first := NewHub()
+	req := mcp.CallToolRequest{}
+	req.Params.Arguments = map[string]any{"as": "desk", "link": srv.Link(), "name": "Desk agent", "presence": true}
+	if res, err := first.handleConnect(context.Background(), req); err != nil || res.IsError {
+		t.Fatalf("connect: %v %s", err, textOf(res))
+	}
+	first.Shutdown()
+	// The run that held it is gone: another process's pid, long exited.
+	dead := exec.Command("true")
+	if err := dead.Run(); err != nil {
+		t.Fatal(err)
+	}
+	target := connstore.Target{Link: srv.Link(), Project: connstore.CurrentProject()}
+	e, ok, _ := connstore.Get(target)
+	if !ok || !e.Connected || !e.Presence {
+		t.Fatalf("stored after the first run: ok=%v %+v", ok, e)
+	}
+	e.Holder = &connstore.Holder{PID: dead.Process.Pid}
+	if err := connstore.Upsert(target, e); err != nil {
+		t.Fatal(err)
+	}
+
+	second := NewHub()
+	second.reportAbandonedConnections()
+	second.waitRestore()
+	t.Cleanup(func() { second.handleDisconnect(context.Background(), connReqFor("desk")) })
+	second.mu.Lock()
+	ag := second.agents["desk"]
+	second.mu.Unlock()
+	if ag == nil || !ag.presence {
+		t.Fatalf("agent after the restore: %+v", ag)
+	}
+	childNamed(t, second, "conv-1")
+	note := second.takeAutoReconnectNote()
+	if !strings.Contains(note, "RECONNECTED") || !strings.Contains(note, "desk (agent connection: ") {
+		t.Fatalf("note: %s", note)
+	}
+}
 
 // The gap this closes: when the MCP process ends, every connection ends
 // with it and the thing that would report that dies in the same instant.
@@ -19,7 +181,7 @@ import (
 // "Connected" is the whole of the test: it means a run was holding this
 // and did not deliberately let go, and at startup this process has
 // connected nothing, so anything still marked belongs to a previous run.
-func TestAPreviousRunsConnectionsAreReportedOnce(t *testing.T) {
+func TestAPreviousRunsConnectionThatCannotBeReopenedIsReportedOnce(t *testing.T) {
 	// A known scope, so the report runs now rather than being deferred
 	// until roots answers; without an override nothing knows it at startup.
 	t.Setenv("MCP_HUB_PROJECT_DIR", t.TempDir())
@@ -33,14 +195,16 @@ func TestAPreviousRunsConnectionsAreReportedOnce(t *testing.T) {
 		t.Fatalf("Upsert: %v", err)
 	}
 
+	failRestoreConnects(t)
 	h := &Hub{}
 	h.reportAbandonedConnections()
+	h.waitRestore()
 	note := h.takeAutoReconnectNote()
-	if !strings.Contains(note, "relay") {
-		t.Fatalf("expected the notice to name the connection, got: %s", note)
+	if !strings.Contains(note, "relay (refused in test)") {
+		t.Fatalf("expected the notice to name the connection and why, got: %s", note)
 	}
-	if !strings.Contains(note, "NOT restored") {
-		t.Fatalf("expected it to say they were not restored, got: %s", note)
+	if !strings.Contains(note, "Could NOT reconnect") {
+		t.Fatalf("expected it to say it could not be reconnected, got: %s", note)
 	}
 	// Said once. A notice repeated on every call is one a reader learns
 	// to skip, and this one matters exactly once.
@@ -69,8 +233,10 @@ func TestADeliberateDisconnectIsNotReported(t *testing.T) {
 		t.Fatalf("MarkDisconnected: %v", err)
 	}
 
+	failRestoreConnects(t)
 	h := &Hub{}
 	h.reportAbandonedConnections()
+	h.waitRestore()
 	if note := h.takeAutoReconnectNote(); note != "" {
 		t.Fatalf("expected silence about a deliberate disconnect, got: %s", note)
 	}
@@ -93,8 +259,10 @@ func TestADroppedConnectionIsNotReported(t *testing.T) {
 		t.Fatalf("Upsert: %v", err)
 	}
 
+	failRestoreConnects(t)
 	h := &Hub{}
 	h.reportAbandonedConnections()
+	h.waitRestore()
 	if note := h.takeAutoReconnectNote(); note != "" {
 		t.Fatalf("expected silence about a connection that already ended, got: %s", note)
 	}
@@ -185,8 +353,10 @@ func TestReportingClearsTheMarkSoItIsNotSaidAgain(t *testing.T) {
 		t.Fatalf("Upsert: %v", err)
 	}
 
+	failRestoreConnects(t)
 	first := &Hub{}
 	first.reportAbandonedConnections()
+	first.waitRestore()
 	if note := first.takeAutoReconnectNote(); !strings.Contains(note, "stale") {
 		t.Fatalf("expected the first run to report it, got: %s", note)
 	}
@@ -194,6 +364,7 @@ func TestReportingClearsTheMarkSoItIsNotSaidAgain(t *testing.T) {
 	// A later start reads the same store and must say nothing.
 	second := &Hub{}
 	second.reportAbandonedConnections()
+	second.waitRestore()
 	if note := second.takeAutoReconnectNote(); note != "" {
 		t.Fatalf("expected silence the second time, got: %s", note)
 	}
@@ -247,8 +418,10 @@ func TestAConnectionHeldByALiveProcessIsLeftAlone(t *testing.T) {
 		}
 	}
 
+	failRestoreConnects(t)
 	h := &Hub{}
 	h.reportAbandonedConnections()
+	h.waitRestore()
 	note := h.takeAutoReconnectNote()
 	if strings.Contains(note, "live") {
 		t.Errorf("a connection a live process holds was reported as abandoned: %s", note)
@@ -313,8 +486,10 @@ func TestThePredecessorsConnectionsAreReportedOnceItExits(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	failRestoreConnects(t)
 	h := &Hub{}
 	h.reportAbandonedConnections()
+	h.waitRestore()
 	if note := h.takeAutoReconnectNote(); note != "" {
 		t.Fatalf("reported while the predecessor was still running: %s", note)
 	}

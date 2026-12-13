@@ -207,6 +207,10 @@ type Entry struct {
 	// reconnect can read the key again. Only the path is stored, never
 	// the key.
 	KeyFile string `json:"keyFile,omitempty"`
+	// Presence and OwnEchoes are hub_connect's choices for this
+	// connection, so the next run restores it as it was opened.
+	Presence  bool `json:"presence,omitempty"`
+	OwnEchoes bool `json:"ownEchoes,omitempty"`
 	// Agent marks the entry of an agent connection, which carries many
 	// conversations. Each of them is stored under AgentConvTarget, holding
 	// its name, read position and key file, and never a secret or a

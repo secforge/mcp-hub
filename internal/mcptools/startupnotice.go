@@ -1,19 +1,22 @@
 package mcptools
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/mark3labs/mcp-go/mcp"
+
 	"github.com/secforge/mcp-hub/internal/connstore"
 	"github.com/secforge/mcp-hub/internal/harness"
 )
 
-// reportAbandonedConnections tells the model, on its very next tool call,
-// which connections a PREVIOUS run of this client was holding and are not
-// restored.
+// reportAbandonedConnections reconnects the connections a PREVIOUS run of
+// this client was holding when it ended, and tells the model what it
+// reconnected and what it could not.
 //
 // It exists because of the one gap this client could not close from
 // inside a session: when the MCP server process ends, every connection
@@ -28,10 +31,13 @@ import (
 // something. About whether there IS a connection, this is what makes it
 // mean something.
 //
-// Deliberately says "not restored" and nothing stronger. It does not
-// reconnect: which conversations are still wanted is not this code's
-// judgement, and a client that silently rejoined something the user had
-// finished with would be its own kind of surprise.
+// ONLY what was really open: an entry a run marked connected and never
+// let go of. A deliberate hub_disconnect clears the mark, and so does a
+// drop the model was told about, so neither comes back. A connection is
+// reopened under the name, display name, key file and delivery choices
+// it had; one that cannot be (no stored name, a scope that cannot be
+// confirmed, a connect that fails) is named in the notice with how to
+// reconnect it.
 func (h *Hub) reportAbandonedConnections() {
 	// Only when this session's scope is certain — see scopeIfKnown,
 	// which is the same resolver every tool call uses. Roots cannot be
@@ -71,7 +77,12 @@ func (h *Hub) reportAbandoned(project string, waitForPredecessor bool) {
 		return
 	}
 	var abandoned []string
+	var restore []restoreItem
 	var reported []connstore.Target
+	// A connect files what it opens under the scope it resolves itself;
+	// reopening only where that is this same scope keeps a restore from
+	// putting a connection under another project's identity.
+	sameScope := projectForConnect(context.Background()) == project
 	var predecessors []*connstore.Holder
 	defer func() {
 		if len(predecessors) > 0 {
@@ -106,6 +117,11 @@ func (h *Hub) reportAbandoned(project string, waitForPredecessor bool) {
 		// unreported. It is told apart from another client by being a
 		// child of the same session: it is waited for, and the scan runs
 		// again once it is gone.
+		if hd := le.Entry.Holder; hd != nil && hd.PID == os.Getpid() {
+			// Opened by this process already, by the model or an
+			// earlier pass of this scan.
+			continue
+		}
 		if hd := le.Entry.Holder; hd != nil && hd.PID != os.Getpid() && holderLive(hd) {
 			if waitForPredecessor && isPredecessor(hd.PID) {
 				predecessors = append(predecessors, hd)
@@ -119,10 +135,14 @@ func (h *Hub) reportAbandoned(project string, waitForPredecessor bool) {
 		if name == "" {
 			name = le.Target.Link
 		}
-		abandoned = append(abandoned, name)
 		reported = append(reported, le.Target)
+		if le.Entry.LocalName != "" && sameScope {
+			restore = append(restore, restoreItem{target: le.Target, entry: le.Entry})
+			continue
+		}
+		abandoned = append(abandoned, name)
 	}
-	if len(abandoned) == 0 {
+	if len(reported) == 0 {
 		return
 	}
 	sort.Strings(abandoned)
@@ -141,23 +161,161 @@ func (h *Hub) reportAbandoned(project string, waitForPredecessor bool) {
 	for _, t := range reported {
 		_ = connstore.MarkDisconnected(t)
 	}
-	note := fmt.Sprintf("a previous run of this client was holding %d connection(s) — %s — and "+
+	if len(restore) == 0 {
+		h.sayStartup(notRestoredNote(abandoned))
+		return
+	}
+	// The gate is taken HERE, before anything else can run, so a
+	// hub_connect arriving while the restore dials waits for it.
+	h.restoreGate.Lock()
+	h.mu.Lock()
+	h.restoring = true
+	h.mu.Unlock()
+	go func() {
+		defer h.restoreGate.Unlock()
+		h.restoreConnections(restore, abandoned)
+	}()
+}
+
+// restoreItem is one connection a previous run held, to open again.
+type restoreItem struct {
+	target connstore.Target
+	entry  connstore.Entry
+}
+
+// restoreKey marks the context of a connect the restore makes, which must
+// not wait for the restore itself.
+type restoreKey struct{}
+
+// restoreConnect opens one connection for the restore. A variable so a
+// test can stand in for the dial.
+var restoreConnect = func(h *Hub, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return h.handleConnect(context.WithValue(context.Background(), restoreKey{}, true), req)
+}
+
+// waitRestore returns once no restore is running.
+func (h *Hub) waitRestore() {
+	h.restoreGate.RLock()
+	h.restoreGate.RUnlock()
+}
+
+// restoreConnections reopens items as hub_connect would, then says once
+// what is open again and what is not. abandoned is what could not be
+// tried at all.
+func (h *Hub) restoreConnections(items []restoreItem, abandoned []string) {
+	var restored, failed []string
+	for _, it := range items {
+		as := it.entry.LocalName
+		h.mu.Lock()
+		_, open := h.sessions[as]
+		_, agentOpen := h.agents[as]
+		h.mu.Unlock()
+		if open || agentOpen {
+			restored = append(restored, as)
+			continue
+		}
+		req := mcp.CallToolRequest{}
+		// The display name and key file are the stored ones: hub_connect
+		// takes them from the store when they are left out.
+		req.Params.Arguments = map[string]any{
+			"as": as, "link": it.target.Link,
+			"presence": it.entry.Presence, "ownEchoes": it.entry.OwnEchoes,
+		}
+		res, err := restoreConnect(h, req)
+		switch {
+		case err != nil:
+			failed = append(failed, as+" ("+shortReason(err.Error())+")")
+		case res == nil:
+			failed = append(failed, as+" (no answer)")
+		case res.IsError:
+			failed = append(failed, as+" ("+shortReason(textOfResult(res))+")")
+		default:
+			restored = append(restored, as)
+			continue
+		}
+		h.mu.Lock()
+		h.previousRun = append(h.previousRun, as)
+		h.mu.Unlock()
+	}
+	h.mu.Lock()
+	h.restoring = false
+	var parts []string
+	if len(restored) > 0 {
+		var open []string
+		for _, as := range restored {
+			open = append(open, h.openUnderLocked(as))
+		}
+		parts = append(parts, "this client was restarted and has RECONNECTED what the previous run "+
+			"held open: "+strings.Join(open, "; ")+". Call hub_catch_up for each conversation "+
+			"before acting in it: what arrived while it was down has not been read.")
+	}
+	h.mu.Unlock()
+	if len(failed) > 0 {
+		parts = append(parts, "Could NOT reconnect "+strings.Join(failed, ", ")+" — reconnect "+
+			"with hub_connect (hub_list_connections shows the link and the name each was last "+
+			"opened as), then hub_catch_up.")
+	}
+	if len(abandoned) > 0 {
+		parts = append(parts, notRestoredNote(abandoned))
+	}
+	h.sayStartup(strings.Join(parts, "\n"))
+}
+
+// openUnderLocked describes what is open under as: the name, and for an
+// agent connection the conversations it carries. Caller holds h.mu.
+func (h *Hub) openUnderLocked(as string) string {
+	ag, ok := h.agents[as]
+	if !ok {
+		return as
+	}
+	var convs []string
+	for n, s := range h.sessions {
+		if s.agent == ag {
+			convs = append(convs, n)
+		}
+	}
+	if len(convs) == 0 {
+		return as + " (agent connection, no conversation open)"
+	}
+	sort.Strings(convs)
+	return as + " (agent connection: " + strings.Join(convs, ", ") + ")"
+}
+
+// shortReason is the first line of a refusal, bounded for a notice.
+func shortReason(text string) string {
+	text, _, _ = strings.Cut(text, "\n")
+	if r := []rune(text); len(r) > 200 {
+		text = string(r[:200]) + "…"
+	}
+	return noticeText(text)
+}
+
+// notRestoredNote says which connections a previous run held that this
+// run has not reopened, and how to.
+func notRestoredNote(names []string) string {
+	return fmt.Sprintf("a previous run of this client was holding %d connection(s) — %s — and "+
 		"this process has NOT restored them. Nothing was lost: everything is on the server and "+
 		"each position only moved for what was confirmed. Reconnect the ones you still want with "+
 		"hub_connect (hub_list_connections shows the link and the name each was last opened as), "+
-		"then hub_catch_up. Said once.", len(abandoned), strings.Join(abandoned, ", "))
-	// PUSHED if this harness takes deliveries, rather than queued for
-	// whatever tool happens to be called first.
-	//
-	// The queue means the notice waits for a call that may not come for
-	// an hour — or at all, since the whole point is to say something the
-	// reader has no reason to ask about.
-	//
-	// Not available everywhere: Codex latches its delivery target from
-	// the first request's _meta, so at startup there is nothing to
-	// address and the queue is the only way. The queue is therefore the
-	// FALLBACK rather than the alternative, and it is used when the push
-	// does not happen — never as well, which would say it twice.
+		"then hub_catch_up. Said once.", len(names), strings.Join(names, ", "))
+}
+
+// sayStartup pushes a startup notice where the harness takes deliveries,
+// and queues it for the next tool result otherwise.
+//
+// The queue means the notice waits for a call that may not come for
+// an hour — or at all, since the whole point is to say something the
+// reader has no reason to ask about.
+//
+// Not available everywhere: Codex latches its delivery target from
+// the first request's _meta, so at startup there is nothing to
+// address and the queue is the only way. The queue is therefore the
+// FALLBACK rather than the alternative, and it is used when the push
+// does not happen — never as well, which would say it twice.
+func (h *Hub) sayStartup(note string) {
+	if note == "" {
+		return
+	}
 	pusher := harness.Open()
 	if ok, _ := pusher.Available(); ok {
 		if _, err := h.gate().push(pusher, "[hub: "+note+"]"); err == nil {

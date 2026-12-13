@@ -286,7 +286,20 @@ user explicitly asks for it, and the supported way to give an agent its
 own identity is its own `MCP_HUB_PROJECT_DIR`. A connection opened with it
 shows `[scope overridden: …]` in `hub_list_connections`, whose stored
 entries it does not appear among, and a previous run's connection under an
-override is not reported at the next start.
+override is neither reopened nor reported at the next start.
+
+=== After a restart
+
+A connection still open when the client process ends is reopened by the
+next start, in the background: under the same `as` name, link, display
+name, key file, `presence` and `ownEchoes`, and for an agent connection
+with its conversations. Only what was really open comes back; one closed
+with `hub_disconnect`, or one that dropped while the client ran, does not.
+A connection another live client of the same project holds is left to it.
+The model is told once what was reopened, and that each conversation still
+needs a `hub_catch_up`; what could not be reopened is named with the reason
+and how to reconnect it. A `hub_connect` made meanwhile waits for the
+restore.
 
 == Encrypted sessions
 
@@ -754,7 +767,7 @@ the connection's own inbox. The client reads those reports, and while
 pushes are refused or held, every tool result begins with a notice saying
 so, naming the cause and pointing to `hub_read`, because a pushed notice
 would be kept back the same way. A tool naming a connection that a
-previous run of the client held, and this run has not restored, is told
+previous run of the client held, and this run could not reopen, is told
 the client restarted and how to reconnect, for the same reason.
 
 Joins and leaves are merged rather than delivered one by one. Live, the

@@ -178,7 +178,7 @@ func (h *Hub) connectAgent(placeholder *session, a *hubconn.Agent, c agentConnec
 	_ = connstore.Upsert(c.target, connstore.Entry{
 		PeerID: a.AgentID(), Name: a.Name(), LocalName: as, ReconnectSecret: c.secret,
 		LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(), Agent: true,
-		Realm: prior.Realm,
+		Realm: prior.Realm, Presence: ag.presence, OwnEchoes: ag.ownEchoes,
 	})
 
 	ag.opMu.Lock()
@@ -982,6 +982,7 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 	_ = connstore.Upsert(ag.target, connstore.Entry{
 		PeerID: a.AgentID(), Name: a.Name(), LocalName: ag.name, ReconnectSecret: stored.ReconnectSecret,
 		LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(), Agent: true,
+		Realm: stored.Realm, Presence: ag.presence, OwnEchoes: ag.ownEchoes,
 	})
 	because := "after the connection dropped"
 	if scheduled {

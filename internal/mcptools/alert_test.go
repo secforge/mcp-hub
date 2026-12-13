@@ -30,20 +30,24 @@ func TestTheStartupReportIsDeferredUntilTheScopeIsKnown(t *testing.T) {
 		t.Fatalf("Upsert: %v", err)
 	}
 
+	failRestoreConnects(t)
 	h := NewHub()
 	h.reportAbandonedConnections()
+	h.waitRestore()
 	if note := h.takeAutoReconnectNote(); note != "" {
 		t.Fatalf("reported before the scope was known: %s", note)
 	}
 	handler := h.withReconnectNote(func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText("tool output"), nil
 	})
+	handler(context.Background(), mcp.CallToolRequest{})
+	h.waitRestore()
 	res, _ := handler(context.Background(), mcp.CallToolRequest{})
-	if got := textOf(res); !strings.Contains(got, "relay") || !strings.Contains(got, "NOT restored") {
-		t.Fatalf("the first tool call's result does not carry the deferred report:\n%s", got)
+	if got := textOf(res); !strings.Contains(got, "relay") || !strings.Contains(got, "Could NOT reconnect") {
+		t.Fatalf("the restore the first tool call started was not reported:\n%s", got)
 	}
 	res, _ = handler(context.Background(), mcp.CallToolRequest{})
-	if got := textOf(res); strings.Contains(got, "NOT restored") {
+	if got := textOf(res); strings.Contains(got, "NOT reconnect") {
 		t.Fatalf("the report was said twice:\n%s", got)
 	}
 }

@@ -50,6 +50,12 @@ type Hub struct {
 	// and this one has not restored, by the name they were opened under.
 	// Guarded by mu.
 	previousRun []string
+	// restoring is true while startup reconnects what a previous run
+	// held. Guarded by mu.
+	restoring bool
+	// restoreGate is held for writing while that runs, so a hub_connect
+	// from the model waits for it instead of racing it for the same name.
+	restoreGate sync.RWMutex
 	// shuttingDown is set while Shutdown closes every connection, so the
 	// closes are not reported as drops with a reconnect that will never
 	// happen: this process is ending, and the next one reports what it held.
@@ -1389,6 +1395,9 @@ func (s *session) reconnectOnce(link, name string, waited time.Duration, attempt
 	if t := conn.Topic(); t != nil {
 		topic = *t
 	}
+	s.mu.Lock()
+	presence, ownEchoes := s.presence, s.ownEchoes
+	s.mu.Unlock()
 	// THE WRITE IS THE CHECK. A disconnect landing between the install
 	// and here must leave the store saying disconnected, and a fresh
 	// connect for the same link must not have its Connected:true undone
@@ -1398,7 +1407,7 @@ func (s *session) reconnectOnce(link, name string, waited time.Duration, attempt
 	if !s.persistConnectedIfStillHolding(conn, gen, target, connstore.Entry{
 		PeerID: conn.PeerID(), Name: conn.Name(), Topic: topic, LocalName: s.name,
 		ReconnectSecret: secret, LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(),
-		KeyFile: stored.KeyFile,
+		KeyFile: stored.KeyFile, Presence: presence, OwnEchoes: ownEchoes,
 	}) {
 		conn.Close()
 		return reconnectDone
@@ -1969,7 +1978,9 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 				"characters then), and the result says so. Where the server offers it, a link "+
 				"MOVES into this client's own agent connection when it connects: the conversation "+
 				"opens there under the same `as`, with the same identity and read position, and "+
-				"connecting the same link later opens it there again. The connect result states "+
+				"connecting the same link later opens it there again. A connection still open "+
+				"when this client ends is reopened by its next start, which says so. The connect "+
+				"result states "+
 				"what this particular server declared about itself"+
 				projectOverrideNote()+startupConnectionsNote()),
 			mcp.WithString("as", mcp.Required(), mcp.Description(
@@ -2906,6 +2917,11 @@ func formatsNote(accepted []string, def string) string {
 }
 
 func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	// A restore of what the previous run held goes first: it reopens
+	// names this call may be about to take.
+	if ctx.Value(restoreKey{}) == nil {
+		h.waitRestore()
+	}
 	// The name is taken first, and taking it is what refuses a second
 	// connection under a name already in use — including one this client
 	// is in the middle of reconnecting by itself, which still holds its
@@ -3295,7 +3311,7 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	_ = s.persistConnectedIfStillHolding(conn, installGen, target, connstore.Entry{
 		PeerID: conn.PeerID(), Name: conn.Name(), Topic: topic, LocalName: s.name,
 		ReconnectSecret: reconnectSecret, LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(),
-		KeyFile: keyFile,
+		KeyFile: keyFile, Presence: req.GetBool("presence", false), OwnEchoes: req.GetBool("ownEchoes", false),
 	})
 
 	waitBlock := buildWaitBlock(ctx, w, "reconnect via hub_connect with the same link — your "+

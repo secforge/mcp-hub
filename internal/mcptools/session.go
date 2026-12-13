@@ -414,6 +414,10 @@ func (h *Hub) session(name string) (*session, error) {
 	if ag, ok := h.agents[name]; ok {
 		return nil, ag.notAConversation()
 	}
+	if h.restoring {
+		return nil, fmt.Errorf("no connection named %q yet — this client was restarted and is "+
+			"reconnecting what the previous run held right now; try again in a few seconds", name)
+	}
 	// SAID HERE as well as pushed at startup: a session whose harness does
 	// not show pushes learns of the restart only from a call that fails.
 	if len(h.previousRun) > 0 {
