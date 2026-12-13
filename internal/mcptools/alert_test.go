@@ -40,10 +40,13 @@ func TestTheStartupReportIsDeferredUntilTheScopeIsKnown(t *testing.T) {
 	handler := h.withReconnectNote(func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return mcp.NewToolResultText("tool output"), nil
 	})
-	handler(context.Background(), mcp.CallToolRequest{})
+	// The restore runs beside the call, so its notice rides on this
+	// call's result or the next one's, whichever it finishes before.
+	first, _ := handler(context.Background(), mcp.CallToolRequest{})
 	h.waitRestore()
 	res, _ := handler(context.Background(), mcp.CallToolRequest{})
-	if got := textOf(res); !strings.Contains(got, "relay") || !strings.Contains(got, "Could NOT reconnect") {
+	if got := textOf(first) + "\n" + textOf(res); !strings.Contains(got, "relay") ||
+		!strings.Contains(got, "Could NOT reconnect") {
 		t.Fatalf("the restore the first tool call started was not reported:\n%s", got)
 	}
 	res, _ = handler(context.Background(), mcp.CallToolRequest{})
