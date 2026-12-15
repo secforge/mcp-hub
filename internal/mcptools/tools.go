@@ -2011,7 +2011,9 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 					"machine's host name, e.g. \"customer-portal-build\".\n"+
 					"Untrusted and sanitized server-side (control characters stripped, length "+
 					"capped), so treat whatever comes back in the connect result as the real "+
-					"value. Whether anyone sees it depends on the server: on an ordinary hub "+
+					"value. A server may name the connection itself and ignore this: on an agent "+
+					"connection to chat-relay it names the agent only while nobody has named it in "+
+					"chat-relay. Whether anyone sees it depends on the server: on an ordinary hub "+
 					"session other peers do, via hub_peers(); a relay mirroring a real "+
 					"conversation may keep it only for its own audit log and never show it to the "+
 					"people on the other side. Don't assume it functions as an in-conversation "+
@@ -2198,6 +2200,7 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 	addTool(removeAgentTool(), h.handleRemoveAgent)
 	addTool(fileUploadTool(), h.handleFileUpload)
 	addTool(fileDownloadTool(), h.handleFileDownload)
+	addTool(fileRevokeTool(), h.handleFileRevoke)
 	addTool(renameTool(), h.handleRename)
 	addTool(approvalRequestTool(), h.handleApprovalRequest)
 	addTool(approvalWithdrawTool(), h.handleApprovalWithdraw)
@@ -2871,6 +2874,10 @@ func actionsNote(conn *hubconn.Conn) string {
 		note += "\nOne-time files: hub_file_upload uploads a local file" + size + " and gives a link " +
 			"that works for one download, for files too large for an attachment or that must not " +
 			"stay in the history; hub_file_download fetches such a link."
+		if limits.Reusable {
+			note += " With reusable: true the link works for any number of downloads until the " +
+				"file expires; hub_file_revoke deletes it early."
+		}
 	}
 	if _, ok := conn.ApprovalsLimits(); ok {
 		note += "\nApprovals: hub_approval_request asks a person for a signed approval on their " +
@@ -5760,6 +5767,9 @@ func (h *Hub) handlePeers(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		line := p.ID
 		if p.Name != "" {
 			line += fmt.Sprintf(" (%q)", p.Name)
+		}
+		if o := hubconn.OwnerText(p.Owner); o != "" {
+			line += " " + o
 		}
 		if p.AgePublicKey != "" {
 			line += " agePublicKey=" + p.AgePublicKey

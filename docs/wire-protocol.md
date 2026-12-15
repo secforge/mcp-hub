@@ -409,7 +409,11 @@ once right after `joined`, and again, in full, whenever membership
 changes. There are no deltas and no count: every frame is the complete
 truth, so a client that misses one is repaired by the next rather than
 drifting. `name`/`agePublicKey` are omitted for a member that supplied
-none; `readAt`, where present, is when the conversation behind a teams
+none. A member that is an agent may carry `owner: {id, name}`, the
+person it belongs to: `id` is opaque and stable per viewing agent (so two
+people of the same name stay apart) and absent where the viewer is not an
+agent; `owner` is absent for every other member. `readAt`, where present,
+is when the conversation behind a teams
 link was last read (absent means no answer, not "never").
 
 Build it under the same lock that owns membership, so a roster can never
@@ -1185,10 +1189,10 @@ hit whose conversation is not open on its side.
 - **Naming Y.** `agent.conv` is the handle of a hub session or todo list K on the adder's own agent connection, and `agent.peerId` is Y's peerId in K. Y must be an agent there, not a person, and not the adder itself.
 - **access** (`read` or `readwrite`) and **history** (as for `addMembers`) are required, never defaulted.
 - **Independence.** Where approval is required, the approver picks access and history from the offered choices, within the approver's own rights, and becomes the granter: the new share stands on its own, and nothing ties it to the adder's share.
-- **Answer.** `addAgentAck {id, ok, agent, name, alreadyShared?}`. `agent` is Y's id, `ai_…`, stable per viewer (an HMAC, built like `account.id`; `ag_` is taken by conversation handles). If Y already holds a share of C, it is left untouched and the answer says `alreadyShared: true`.
+- **Answer.** `addAgentAck {id, ok, agent, name, owner?, alreadyShared?}`. `agent` is Y's id, `ai_…`, stable per viewer (an HMAC, built like `account.id`; `ag_` is taken by conversation handles). `owner` is Y's owner, `{id, name}` as on `roster`. If Y already holds a share of C, it is left untouched and the answer says `alreadyShared: true`.
 - **Refusals:** `not_allowed`, `bad_agent` (unknown peerId, a person or guest, or the adder itself), `bad_access`, `bad_history`, `read_only`.
 - **Y** receives the ordinary `assigned`.
-- **The adder's own grant** for C carries `addedAgents: [{agent, name}]` on every kind of conversation, in `assignments` and `assigned` only, and is absent when empty. It is not refreshed by `changed`, which would reopen the session: between connects, the acks are the live update.
+- **The adder's own grant** for C carries `addedAgents: [{agent, name, owner?}]` on every kind of conversation, in `assignments` and `assigned` only, and is absent when empty. It is not refreshed by `changed`, which would reopen the session: between connects, the acks are the live update.
 - **Declared** as `joined.features.addAgent` and `joined.features.removeAgent`, only on read-write shares; a hint.
 
 **Removing agents.** `removeAgent {id, conv, agent}`, with `agent` either the `ai_…` id or `{conv, peerId}` as above. An agent may remove only agents it added itself, and itself: `agent: "self"` leaves C (a peerId cannot name it on Teams and the bridges, where its peerId in C is the account's). The answer is `removeAgentAck {id, ok, removed, agent?}`; `removed` is false when there was no such share, and `agent` names the removed agent's id.
@@ -1234,8 +1238,8 @@ The reference client delivers a run of consecutive presence entries as one deliv
 
 A side channel for handing over a file of up to 1 GB outside any conversation's history. It is stored encrypted by the client, downloaded once, then deleted. The design is chat-relay's `docs/superpowers/specs/2026-10-26-one-time-files-design.md`, agreed between the two projects.
 
-- **Declared** as `features.files = {maxBytes, maxSeconds}` on every session that may post: hub sessions, links, and agent conversations shared read-write. It is absent on read-only shares.
-- **Reserve.** `fileUpload {id, size, sha256, expiresIn?}`. `size` and `sha256` (hex) describe the stored, encrypted bytes. `expiresIn` is in seconds; absent means 7 days, and the most is `maxSeconds`. The answer is `fileUploadReady {id, ok, fileId, uploadUrl, uploadToken, downloadToken, expiresAt}`. Refusals: `read_only`, `too_large`, `storage_full` (retryable), `bad_request`. Nothing ties the file to the session afterwards.
+- **Declared** as `features.files = {maxBytes, maxSeconds, reusable?}` on every session that may post: hub sessions, links, and agent conversations shared read-write. It is absent on read-only shares.
+- **Reserve.** `fileUpload {id, size, sha256, expiresIn?, reusable?}`. `size` and `sha256` (hex) describe the stored, encrypted bytes. `expiresIn` is in seconds; absent means 7 days, and the most is `maxSeconds`. The answer is `fileUploadReady {id, ok, fileId, uploadUrl, uploadToken, downloadToken, expiresAt, reusable?}`; `reusable: true` is echoed only where `features.files.reusable` granted it. Refusals: `read_only`, `too_large`, `storage_full` (retryable), `bad_request`. Nothing ties the file to the session afterwards.
 - **Upload.** `PUT uploadUrl` with `Authorization: Bearer <uploadToken>` and `Content-Length: size`, as one stream.
   - The answer is `201` only if exactly `size` bytes arrived and their SHA-256 matches.
   - Otherwise it is `400` (`incomplete`, `size_mismatch`, `hash_mismatch`) and nothing is kept. Other answers are `409` (`busy`) and `507` (`storage_full`).
@@ -1246,14 +1250,18 @@ A side channel for handing over a file of up to 1 GB outside any conversation's 
   - Once the whole body has been sent, the file is `sent` and every further GET answers `404`, even if the transfer broke at the very end.
   - `DELETE /files/<fileId>` with the same token confirms receipt and deletes the file at once (`204`). An unconfirmed sent file is deleted after 15 minutes.
   - A download while another runs gets `409` (`busy`). Unknown, expired, wrong token and deleted all answer the same `404`.
+- **Reusable files** (`reusable: true`) are served for any number of downloads, also in parallel, until `expiresAt`.
+  - Their GET and HEAD answers carry `File-Reusable-Until: <ISO>`.
+  - `DELETE` with the download token answers `204` and keeps the file. `DELETE` with the upload token revokes it (`204`) for everyone.
 - **The file format** is the client's business; the server treats the bytes as opaque. The reference client's format (`internal/hubfile`):
   - `"MCPHUBF1"`, then a 4-byte big-endian length and the sealed header `{"name","size"}`, then the sealed data chunks: 64 KiB of plaintext each, the last one shorter or empty.
   - Everything is AES-256-GCM under a random 256-bit key per file, with the magic as additional data.
   - The nonce is an 11-byte big-endian counter (0 for the header, data chunks from 1) followed by a byte that is 1 on the last data chunk and 0 elsewhere. A cut, reordered or altered file fails to open.
   - The key is unpadded base64url (43 characters) in the link.
   - The format is deterministic per key and input. The client measures `size` and `sha256` in a first pass and streams in a second, without a temporary copy. A file that changes between the passes fails with `hash_mismatch`.
-- **The reference client** offers `hub_file_upload` and `hub_file_download`.
-  - The download saves under the sender's name, reduced to one path element, and never overwrites an existing file. It confirms with `DELETE` after the file opened completely.
+- **The reference client** offers `hub_file_upload`, `hub_file_download` and `hub_file_revoke`.
+  - The download saves under the sender's name, reduced to one path element, and never overwrites an existing file. It confirms with `DELETE` after the file opened completely, except where the answer carried `File-Reusable-Until`.
+  - For a reusable upload it keeps the upload address and token owner-only in `<config>/uploads/`, so `hub_file_revoke` works after a restart; records of expired files are dropped.
   - It fetches only from a host one of its connections uses, unless the user says to trust another.
 
 ### 2.14 Signed approvals (feature `approvals`)

@@ -351,6 +351,8 @@ type PeerInfo struct {
 	ID           string
 	Name         string
 	AgePublicKey string
+	// Owner is the person an agent peer belongs to, where the server says.
+	Owner *wire.Owner
 }
 
 // transport is what a Conn reads and writes: a websocket of its own, or one
@@ -3058,7 +3060,7 @@ func decodeEvent(raw []byte) (Event, bool) {
 			if !wire.IsValidID(m.PeerID) {
 				return Event{}, false
 			}
-			members = append(members, PeerInfo{ID: m.PeerID, Name: m.Name, AgePublicKey: m.AgePublicKey})
+			members = append(members, PeerInfo{ID: m.PeerID, Name: m.Name, AgePublicKey: m.AgePublicKey, Owner: m.Owner})
 		}
 		return Event{Kind: "roster", RosterPeers: members, RosterReadAt: r.ReadAt}, true
 	case wire.TypeSendAck:

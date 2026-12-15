@@ -30,6 +30,10 @@ type fileServer struct {
 	srv *httptest.Server
 	// uploadURL, when set, is named instead of the server's own.
 	uploadURL string
+	// reusable offers reusable files: served until revoked, a DELETE
+	// with the download token keeps them, one with the upload token
+	// deletes them.
+	reusable bool
 
 	mu       sync.Mutex
 	want     map[string]wire.FileUpload
@@ -38,12 +42,14 @@ type fileServer struct {
 	stored   map[string][]byte
 	sent     map[string]bool
 	deleted  map[string]bool
+	kept     map[string]bool
+	confirms int
 	requests []wire.FileUpload
 }
 
 func newFileServer(t *testing.T) *fileServer {
 	fs := &fileServer{want: map[string]wire.FileUpload{}, upTok: map[string]string{}, downTok: map[string]string{},
-		stored: map[string][]byte{}, sent: map[string]bool{}, deleted: map[string]bool{}}
+		stored: map[string][]byte{}, sent: map[string]bool{}, deleted: map[string]bool{}, kept: map[string]bool{}}
 	fs.srv = httptest.NewServer(http.HandlerFunc(fs.serve))
 	t.Cleanup(fs.srv.Close)
 	return fs
@@ -83,13 +89,29 @@ func (fs *fileServer) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 	case http.MethodGet:
 		body, ok := fs.stored[id]
-		if !ok || fs.sent[id] || auth != fs.downTok[id] {
+		if !ok || (fs.sent[id] && !fs.kept[id]) || auth != fs.downTok[id] {
 			http.NotFound(w, r)
 			return
 		}
 		fs.sent[id] = true
+		if fs.kept[id] {
+			w.Header().Set(wire.FileReusableUntilHeader, "2026-11-02T12:00:00Z")
+		}
 		w.Write(body)
 	case http.MethodDelete:
+		if _, ok := fs.stored[id]; ok && fs.kept[id] {
+			if auth == fs.downTok[id] {
+				fs.confirms++
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if auth == fs.upTok[id] {
+				delete(fs.stored, id)
+				fs.deleted[id] = true
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
 		if _, ok := fs.stored[id]; !ok || auth != fs.downTok[id] {
 			http.NotFound(w, r)
 			return
@@ -106,10 +128,14 @@ func (fs *fileServer) hub(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	files := `{"maxBytes":1073741824,"maxSeconds":31536000}`
+	if fs.reusable {
+		files = `{"maxBytes":1073741824,"maxSeconds":31536000,"reusable":true}`
+	}
 	conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
 		ServerVersion: wire.ProtocolVersion, CanSend: true,
 		Features: map[string]json.RawMessage{
-			"files":       json.RawMessage(`{"maxBytes":1073741824,"maxSeconds":31536000}`),
+			"files":       json.RawMessage(files),
 			"correlation": json.RawMessage(`{}`),
 		}})
 	for n := 1; ; n++ {
@@ -131,10 +157,12 @@ func (fs *fileServer) hub(w http.ResponseWriter, r *http.Request) {
 		if fs.uploadURL != "" {
 			target = fs.uploadURL
 		}
+		reusable := q.Reusable && fs.reusable
+		fs.kept[id] = reusable
 		fs.mu.Unlock()
 		conn.WriteJSON(wire.FileUploadReady{Type: wire.TypeFileUploadReady, ID: q.ID, OK: true, FileID: id,
 			UploadURL: target, UploadToken: "up-" + id, DownloadToken: "down-" + id,
-			ExpiresAt: "2026-11-02T12:00:00Z"})
+			ExpiresAt: "2099-11-02T12:00:00Z", Reusable: reusable})
 	}
 }
 
@@ -252,5 +280,68 @@ func TestASendersFileNameCannotLeaveTheDirectory(t *testing.T) {
 		if got := safeSavedName(in); got != want {
 			t.Errorf("%q → %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A reusable file serves every download, each one says until when, no
+// download deletes it, and its sender's revoke does.
+func TestAReusableFileComesDownRepeatedlyUntilItsSenderRevokesIt(t *testing.T) {
+	fs := newFileServer(t)
+	fs.reusable = true
+	h := connectFiles(t, fs)
+	src := filepath.Join(t.TempDir(), "shared.bin")
+	os.WriteFile(src, []byte("for several agents"), 0o600)
+
+	res := fileCall(t, h.handleConnect, map[string]any{"as": "second", "link": fs.link()})
+	if res.IsError || !strings.Contains(textOf(res), "hub_file_revoke deletes it early") {
+		t.Fatalf("connect does not offer reusable files: %s", textOf(res))
+	}
+	h.handleDisconnect(context.Background(), connReqFor("second"))
+	res = fileCall(t, h.handleFileUpload, map[string]any{"connection": testConn, "path": src, "reusable": true})
+	m := linkPattern.FindStringSubmatch(textOf(res))
+	if res.IsError || m == nil || !strings.Contains(textOf(res), "REUSABLE") {
+		t.Fatalf("upload: %s", textOf(res))
+	}
+	link := m[1]
+	for i := 0; i < 2; i++ {
+		res = fileCall(t, h.handleFileDownload, map[string]any{"link": link, "directory": t.TempDir()})
+		if res.IsError || !strings.Contains(textOf(res), "keeps working until 2026-11-02T12:00:00Z") {
+			t.Fatalf("download %d: %s", i+1, textOf(res))
+		}
+	}
+	fs.mu.Lock()
+	if fs.confirms != 0 || len(fs.requests) != 1 || !fs.requests[0].Reusable {
+		t.Fatalf("confirming deletes %d, requests %+v", fs.confirms, fs.requests)
+	}
+	fs.mu.Unlock()
+	res = fileCall(t, h.handleFileRevoke, map[string]any{"link": link})
+	if res.IsError || !strings.Contains(textOf(res), "deleted the file") {
+		t.Fatalf("revoke: %s", textOf(res))
+	}
+	res = fileCall(t, h.handleFileDownload, map[string]any{"link": link, "directory": t.TempDir()})
+	if !res.IsError {
+		t.Fatalf("download after revoke: %s", textOf(res))
+	}
+	res = fileCall(t, h.handleFileRevoke, map[string]any{"link": link})
+	if !res.IsError || !strings.Contains(textOf(res), "holds no upload token") {
+		t.Fatalf("second revoke: %s", textOf(res))
+	}
+}
+
+// Where the server offers only once-only files, reusable is refused
+// before anything is uploaded.
+func TestReusableIsRefusedWhereTheServerDoesNotOfferIt(t *testing.T) {
+	fs := newFileServer(t)
+	h := connectFiles(t, fs)
+	src := filepath.Join(t.TempDir(), "a.bin")
+	os.WriteFile(src, []byte("x"), 0o600)
+	res := fileCall(t, h.handleFileUpload, map[string]any{"connection": testConn, "path": src, "reusable": true})
+	if !res.IsError || !strings.Contains(textOf(res), "does not offer reusable files") {
+		t.Fatalf("upload: %s", textOf(res))
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if len(fs.requests) != 0 {
+		t.Fatalf("requests: %+v", fs.requests)
 	}
 }

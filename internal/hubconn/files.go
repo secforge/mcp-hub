@@ -20,10 +20,11 @@ func (c *Conn) FilesLimits() (wire.FilesFeature, bool) {
 
 // FileUpload reserves room for a one-time file of size stored bytes with
 // that SHA-256 (hex), kept for expiresIn seconds (0 for the server's
-// default), and waits for the answer: a "fileUploadReady", or an "error"
-// carrying the server's code.
-func (c *Conn) FileUpload(size int64, sha256 string, expiresIn int64) (Event, bool, error) {
+// default) and reusable or once-only, and waits for the answer: a
+// "fileUploadReady", or an "error" carrying the server's code.
+func (c *Conn) FileUpload(size int64, sha256 string, expiresIn int64, reusable bool) (Event, bool, error) {
 	return c.awaitAnswer("fileUploadReady", func(id string) any {
-		return wire.FileUpload{Type: wire.TypeFileUpload, ID: id, Size: size, SHA256: sha256, ExpiresIn: expiresIn}
+		return wire.FileUpload{Type: wire.TypeFileUpload, ID: id, Size: size, SHA256: sha256,
+			ExpiresIn: expiresIn, Reusable: reusable}
 	})
 }

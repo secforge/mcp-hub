@@ -199,3 +199,34 @@ func TestTheAgentsAddedAreListedFromTheAssignment(t *testing.T) {
 		t.Fatalf("removing by peer did not drop exactly the agent the ack named:\n%s", text)
 	}
 }
+
+// The ack's owner says whose agent was added, in the answer and in the
+// listing kept current from it.
+func TestAnAddedAgentsOwnerIsShown(t *testing.T) {
+	srv := groupServer(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite),
+		agentGrant("conv-k", "Agents", wire.AccessReadWrite))
+	srv.Features = map[string]json.RawMessage{wire.FeatureAddAgent: json.RawMessage(`true`),
+		wire.FeatureCorrelation: json.RawMessage(`{}`)}
+	srv.OnFrame = func(f agenttest.Frame) any {
+		if f.Type != wire.TypeAddAgent {
+			return nil
+		}
+		var q wire.AddAgent
+		_ = json.Unmarshal(f.Raw, &q)
+		return wire.AddAgentAck{Type: wire.TypeAddAgentAck, ID: q.ID, OK: true, Agent: "ai_x1", Name: "helper",
+			Owner: &wire.Owner{ID: "us_1", Name: "Ann Lee"}}
+	}
+	h := NewHub()
+	connectAgentForTest(t, h, srv)
+	c, k := childNamed(t, h, "conv-1").name, childNamed(t, h, "conv-k").name
+	res, _ := h.handleAddAgent(context.Background(), groupReq(map[string]any{"connection": c,
+		"via": k, "peer": otherAgentPeer, "access": "read", "history": "none"}))
+	want := `agent "helper" (ai_x1, owner "Ann Lee" us_1)`
+	if res.IsError || !strings.Contains(textOf(res), want) {
+		t.Fatalf("add: %s", textOf(res))
+	}
+	res, _ = h.handleListConnections(context.Background(), mcp.CallToolRequest{})
+	if !strings.Contains(textOf(res), "shared by this agent with "+want) {
+		t.Fatalf("the listing does not name the owner:\n%s", textOf(res))
+	}
+}

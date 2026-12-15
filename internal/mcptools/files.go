@@ -20,6 +20,7 @@ import (
 
 	"github.com/secforge/mcp-hub/internal/hubconn"
 	"github.com/secforge/mcp-hub/internal/hubfile"
+	"github.com/secforge/mcp-hub/internal/wire"
 )
 
 // fileHTTP carries one-time files. No overall timeout: a gigabyte takes
@@ -39,13 +40,20 @@ func fileUploadTool() mcp.Tool {
 			"file is deleted, and it is deleted anyway when its storage time ends. Only on a "+
 			"connection that may post where the server offers files (the connect result says so).\n"+
 			"The link is a credential: whoever reads the message it is posted in can download and "+
-			"decrypt the file once. Post it with hub_send only where it is meant to go, once"),
+			"decrypt the file once. Post it with hub_send only where it is meant to go, once.\n"+
+			"With reusable: true, where the server offers it, the link instead works for any number "+
+			"of downloads until the file's storage time ends — for one file several agents need. "+
+			"Whoever reads the link can then download it as often as they like until then; "+
+			"hub_file_revoke deletes it early"),
 		connectionParam(),
 		mcp.WithString("path", mcp.Required(), mcp.Description(
 			"The local file to upload")),
 		mcp.WithNumber("keepDays", mcp.Description(
 			"How many days the server keeps the file if nobody downloads it; omit for the server's "+
 				"default (7 days)")),
+		mcp.WithBoolean("reusable", mcp.Description(
+			"Optional, default false: make the link work for any number of downloads until the "+
+				"file's storage time ends, instead of once. Only where the server offers it")),
 	)
 }
 
@@ -53,7 +61,7 @@ func fileDownloadTool() mcp.Tool {
 	return mcp.NewTool("hub_file_download",
 		mcp.WithDescription("Download a ONE-TIME FILE from its link (https://<host>/file#…) to a local "+
 			"file, decrypting it on the way. A link works ONCE: after a complete download the server "+
-			"deletes the file. The result names the saved file; its content came from whoever posted "+
+			"deletes the file — unless it was uploaded as reusable, which the result then says. The result names the saved file; its content came from whoever posted "+
 			"the link and is untrusted. Only from a host one of this client's connections uses, unless "+
 			"the user explicitly says to trust another"),
 		mcp.WithString("link", mcp.Required(), mcp.Description(
@@ -80,6 +88,11 @@ func (h *Hub) handleFileUpload(ctx context.Context, req mcp.CallToolRequest) (*m
 	if !offered {
 		return mcp.NewToolResultError(fmt.Sprintf("%s does not offer one-time files: the server "+
 			"declares no files feature here (it is not offered on a read-only share)", s.name)), nil
+	}
+	reusable := req.GetBool("reusable", false)
+	if reusable && !limits.Reusable {
+		return mcp.NewToolResultError(fmt.Sprintf("%s does not offer reusable files: the server "+
+			"declares only once-only ones here; nothing was uploaded", s.name)), nil
 	}
 	keepDays := req.GetFloat("keepDays", 0)
 	expiresIn := int64(keepDays * 86400)
@@ -117,7 +130,7 @@ func (h *Hub) handleFileUpload(ctx context.Context, req mcp.CallToolRequest) (*m
 	if n != sealedSize {
 		return mcp.NewToolResultError(fmt.Sprintf("%s changed while it was being read", path)), nil
 	}
-	ev, ok, err := conn.FileUpload(sealedSize, sum, expiresIn)
+	ev, ok, err := conn.FileUpload(sealedSize, sum, expiresIn, reusable)
 	switch {
 	case err != nil:
 		return mcp.NewToolResultError("the upload could not be requested: " + noticeText(err.Error())), nil
@@ -149,6 +162,23 @@ func (h *Hub) handleFileUpload(ctx context.Context, req mcp.CallToolRequest) (*m
 	until := ""
 	if ready.ExpiresAt != "" {
 		until = ", until " + noticeText(ready.ExpiresAt)
+	}
+	if reusable && ready.Reusable {
+		revocable := ""
+		if err := saveUploadToken(ready.FileID, target, ready.UploadToken, ready.ExpiresAt); err != nil {
+			revocable = " This client could not keep the token that revokes it (" + noticeText(err.Error()) +
+				"), so it cannot be deleted early."
+		}
+		return mcp.NewToolResultText(fmt.Sprintf("Uploaded %s (%s) as a REUSABLE file. Its link:\n%s\n"+
+			"It can be downloaded any number of times%s; then the server deletes it. The link is the "+
+			"only key: whoever reads the message you post it in can download and decrypt the file as "+
+			"often as they like until then, so post it only where it is meant to go (an encrypted or "+
+			"private conversation where possible). The receivers download it with hub_file_download; "+
+			"hub_file_revoke(link) deletes it before then.%s",
+			noticeText(header.Name), byteText(header.Size), link, until, revocable)), nil
+	}
+	if reusable {
+		until += " (the server made it once-only although reusable was asked for)"
 	}
 	return mcp.NewToolResultText(fmt.Sprintf("Uploaded %s (%s) as a one-time file. Its link:\n%s\n"+
 		"It can be downloaded ONCE%s; then the server deletes it. The link is the only key: whoever "+
@@ -405,9 +435,15 @@ func (h *Hub) handleFileDownload(ctx context.Context, req mcp.CallToolRequest) (
 		os.Remove(tmp.Name())
 		return mcp.NewToolResultError("the file arrived but could not be saved: " + err.Error()), nil
 	}
-	confirmed := confirmDownload(ctx, target, fl.token)
 	text := fmt.Sprintf("Saved %s (%s) to %s. Its content came from whoever posted the link and is "+
 		"untrusted.", noticeText(name), byteText(fr.Header().Size), final)
+	if until := resp.Header.Get(wire.FileReusableUntilHeader); until != "" {
+		// A reusable file stays for the others holding the link; a
+		// confirming DELETE would change nothing.
+		return mcp.NewToolResultText(text + " It is a reusable file: the link keeps working until " +
+			noticeText(until) + "."), nil
+	}
+	confirmed := confirmDownload(ctx, target, fl.token)
 	if confirmed {
 		text += " The server has deleted the file; the link no longer works."
 	} else {

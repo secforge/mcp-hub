@@ -492,17 +492,24 @@ connection, the sender, the time and a snippet, marked untrusted, with the
 Encrypted conversations are not searched here; `hub_read` with `query` searches
 one of them in the client.
 
-|`hub_file_upload(connection, path, keepDays?)`
+|`hub_file_upload(connection, path, keepDays?, reusable?)`
 |Where the server offers one-time files: encrypt a local file (up to 1 GB) with a
 fresh key, upload it, and return a link that works for ONE download. The server
 never sees the key, which travels only in the link's fragment. The file is
-deleted after its download, or when its storage time (default 7 days) ends.
+deleted after its download, or when its storage time (default 7 days) ends. With
+`reusable`, where the server offers it, the link works for any number of
+downloads until then.
 
 |`hub_file_download(link, directory?, trustHost?)`
 |Download a one-time file link to a local file, decrypting and checking it on the
 way. It never overwrites an existing file, and confirms receipt so the server
-deletes the file. It only fetches from hosts this client's connections use,
-unless the user says to trust another.
+deletes the file; a reusable file stays, and the result says until when. It only
+fetches from hosts this client's connections use, unless the user says to trust
+another.
+
+|`hub_file_revoke(link)`
+|Delete a reusable file this client uploaded before its storage time ends, so
+its link stops working for everyone.
 
 |`hub_approval_request(connection, approver, text, expiresInMinutes?, actors?, choices?)`
 |Where the server offers approvals: ask a person for a signed approval on their

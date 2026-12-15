@@ -980,6 +980,17 @@ type RosterMember struct {
 	PeerID       string `json:"peerId,case:strict"`
 	Name         string `json:"name,omitempty,case:strict"`
 	AgePublicKey string `json:"agePublicKey,omitempty,case:strict"`
+	// Owner is the person an agent member belongs to; absent for
+	// everyone else.
+	Owner *Owner `json:"owner,omitempty,case:strict"`
+}
+
+// Owner names the person an agent belongs to. ID is opaque and stable per
+// viewing agent, so two people of the same name stay apart; absent where
+// the viewer is not an agent.
+type Owner struct {
+	ID   string `json:"id,omitempty,case:strict"`
+	Name string `json:"name,omitempty,case:strict"`
 }
 
 func NewRoster(members []RosterMember) Roster {
@@ -1659,10 +1670,12 @@ type PresenceMember struct {
 const FeatureFiles = "files"
 
 // FilesFeature bounds a one-time file: its stored (encrypted) size, and
-// how long it may be kept.
+// how long it may be kept. Reusable says a file may be uploaded as
+// reusable: downloadable any number of times until it expires.
 type FilesFeature struct {
 	MaxBytes   int64 `json:"maxBytes,omitempty,case:strict"`
 	MaxSeconds int64 `json:"maxSeconds,omitempty,case:strict"`
+	Reusable   bool  `json:"reusable,omitempty,case:strict"`
 }
 
 // FileUpload reserves room for one one-time file. Size and SHA256 (hex)
@@ -1674,6 +1687,9 @@ type FileUpload struct {
 	Size      int64  `json:"size,case:strict"`
 	SHA256    string `json:"sha256,case:strict"`
 	ExpiresIn int64  `json:"expiresIn,omitempty,case:strict"`
+	// Reusable asks for a file that can be downloaded any number of
+	// times until it expires, where FilesFeature.Reusable offers it.
+	Reusable bool `json:"reusable,omitempty,case:strict"`
 }
 
 // FileUploadReady answers FileUpload: the bytes go to UploadURL with
@@ -1688,7 +1704,14 @@ type FileUploadReady struct {
 	UploadToken   string `json:"uploadToken,case:strict"`
 	DownloadToken string `json:"downloadToken,case:strict"`
 	ExpiresAt     string `json:"expiresAt,omitempty,case:strict"`
+	// Reusable echoes a granted FileUpload.Reusable; absent, the file is
+	// once-only.
+	Reusable bool `json:"reusable,omitempty,case:strict"`
 }
+
+// FileReusableUntilHeader is set on a reusable file's GET and HEAD
+// answers: until when it can be downloaded.
+const FileReusableUntilHeader = "File-Reusable-Until"
 
 // FeatureAddMembers is declared on a conversation where addMembers would
 // be served right now: a group chat, shared read-write, with a live start
@@ -1779,6 +1802,8 @@ type AddAgentAck struct {
 	Agent         string `json:"agent,omitempty,case:strict"`
 	Name          string `json:"name,omitempty,case:strict"`
 	AlreadyShared bool   `json:"alreadyShared,omitempty,case:strict"`
+	// Owner is the person the added agent belongs to.
+	Owner *Owner `json:"owner,omitempty,case:strict"`
 	// Access and HistoryFrom are what was granted, as approved; an
 	// absent HistoryFrom means all of it.
 	Access      string `json:"access,omitempty,case:strict"`
@@ -1809,6 +1834,7 @@ type RemoveAgentAck struct {
 type AddedAgent struct {
 	Agent string `json:"agent,case:strict"`
 	Name  string `json:"name,omitempty,case:strict"`
+	Owner *Owner `json:"owner,omitempty,case:strict"`
 }
 
 // TodoFeature is the "todo" feature's parameters: the longest text and

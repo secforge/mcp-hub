@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/secforge/mcp-hub/internal/sanitize"
+	"github.com/secforge/mcp-hub/internal/wire"
 )
 
 // randomBoundary returns an 8-hex-char random token for FormatEventsBatch's
@@ -829,10 +830,34 @@ func joinChunks(chunks []string) string {
 // one, since a bare uuid tells a reader nothing about who it is, and the
 // id alongside it because that is what every other call takes.
 func rosterName(p PeerInfo) string {
-	if p.Name != "" {
-		return fmt.Sprintf("%s (%s)", p.Name, p.ID)
+	clean := func(t string) string { return strings.ReplaceAll(sanitize.Text(t, 80), "]", ")") }
+	id := p.ID
+	if o := OwnerText(p.Owner); o != "" {
+		id += ", " + o
 	}
-	return p.ID
+	if name := clean(p.Name); name != "" {
+		return fmt.Sprintf("%s (%s)", name, id)
+	}
+	return id
+}
+
+// OwnerText says whose agent this is, e.g. `owner "Ann Lee" us_…`; empty
+// when the server named no owner.
+func OwnerText(o *wire.Owner) string {
+	if o == nil {
+		return ""
+	}
+	name := strings.ReplaceAll(sanitize.Text(o.Name, 80), "]", ")")
+	id := strings.ReplaceAll(sanitize.Text(o.ID, 80), "]", ")")
+	switch {
+	case name != "" && id != "":
+		return fmt.Sprintf("owner %q %s", name, id)
+	case name != "":
+		return fmt.Sprintf("owner %q", name)
+	case id != "":
+		return "owner " + id
+	}
+	return ""
 }
 
 // rosterClash is the rename notice for a member list in which another peer

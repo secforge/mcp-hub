@@ -157,13 +157,13 @@ func (h *Hub) handleAddAgent(ctx context.Context, req mcp.CallToolRequest) (*mcp
 		return mcp.NewToolResultError("the server refused the share without giving a reason; " +
 			"nothing is known to have been shared."), nil
 	}
-	who := agentLabel(a.Name, a.Agent)
+	who := agentLabel(a.Name, a.Agent, a.Owner)
 	if a.AlreadyShared {
 		return mcp.NewToolResultText(fmt.Sprintf("%s holds a share of %s already; it was left as "+
 			"it is.", who, s.name)), nil
 	}
 	if a.Agent != "" {
-		s.agent.noteAddedAgent(s.conv, wire.AddedAgent{Agent: a.Agent, Name: a.Name}, true)
+		s.agent.noteAddedAgent(s.conv, wire.AddedAgent{Agent: a.Agent, Name: a.Name, Owner: a.Owner}, true)
 	}
 	granted := fmt.Sprintf("%s, history %s", access, strings.TrimSpace(raw))
 	if a.Access != "" {
@@ -314,8 +314,15 @@ func removeAgentRefusal(ev hubconn.Event) string {
 }
 
 // agentLabel names an agent for the reader: its name, and its id.
-func agentLabel(name, id string) string {
+func agentLabel(name, id string, owner *wire.Owner) string {
 	name, id = noticeText(name), noticeText(id)
+	if o := hubconn.OwnerText(owner); o != "" {
+		if id != "" {
+			id += ", " + o
+		} else {
+			id = o
+		}
+	}
 	switch {
 	case name != "" && id != "":
 		return fmt.Sprintf("agent %q (%s)", name, id)
@@ -334,7 +341,7 @@ func addedAgentsText(added []wire.AddedAgent) string {
 	}
 	names := make([]string, len(added))
 	for i, a := range added {
-		names[i] = agentLabel(a.Name, a.Agent)
+		names[i] = agentLabel(a.Name, a.Agent, a.Owner)
 	}
 	return ", shared by this agent with " + strings.Join(names, ", ")
 }
