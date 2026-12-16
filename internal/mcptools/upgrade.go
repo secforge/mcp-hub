@@ -103,7 +103,7 @@ func (h *Hub) freeAgentName(want string) string {
 // liveAgent is the open agent connection dialled with link, if any.
 func (h *Hub) liveAgent(link string) *agentSession {
 	for _, ag := range h.allAgents() {
-		if ag.link == link {
+		if ag.linkNow() == link {
 			return ag
 		}
 	}
@@ -496,7 +496,7 @@ func (h *Hub) movedAlreadyOpen(ctx context.Context, req mcp.CallToolRequest, as 
 		target.Project = connstore.NormalizeProject(dir)
 	}
 	stored, ok, err := connstore.Get(target)
-	if err != nil || !ok || stored.MovedTo == nil || prev.agent.link != stored.MovedTo.Agent ||
+	if err != nil || !ok || stored.MovedTo == nil || prev.agent.linkNow() != stored.MovedTo.Agent ||
 		prev.conv != stored.MovedTo.Conv {
 		return nil
 	}

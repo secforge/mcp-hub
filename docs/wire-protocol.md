@@ -1387,6 +1387,30 @@ What the reference client does:
    without a session running. It leaves alone a link whose connection a
    running client holds: dialling it would take that client's identity.
 
+### 2.16 A fresh link for an existing agent
+
+A server may issue an existing agent a new link in place of its first one:
+`agentUrl#<token>&agent=<agentId>`, where `agentId` is the agent's
+`agentJoined.agentId`. The old token stops working at once: a connection
+open on it stays open, and its next dial is refused like an unknown token.
+The `Agent-Secret` bound at the agent's first connect stays bound, so the
+new link is accepted only with it. The whole fragment is the credential.
+
+What the reference client does on `hub_connect` with such a link:
+
+1. It looks for its stored agent connection in the project scope with the
+   same `agentUrl` and that `agentId`. None → the link is an ordinary new
+   agent link.
+2. It dials the link with that agent's `Agent-Secret` and `Agent-Id`.
+3. Only if `agentJoined` names the same `agentId` does it move the agent's
+   entry, every conversation stored under it, and every link that moved
+   into it, to the new link: identity, names, keys and read positions are
+   kept. A refused dial, or one answered as another agent, changes
+   nothing.
+4. An agent open in the client switches in place: the new socket takes
+   over (the server closes the old one, superseded), its conversations
+   reopen under the same names, and later reconnects dial the new link.
+
 ## 3. Ordering and atomicity
 
 - **`joined` → `roster`**: `joined` is always first; the first `roster`

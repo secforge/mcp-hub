@@ -899,6 +899,44 @@ func Delete(target Target) (bool, error) {
 	return existed, err
 }
 
+// Relink moves the agent connection stored at from in project to the link
+// to, with every conversation stored under it, and points every link that
+// moved into it at to. Identity, secret, names, keys and read positions go
+// along unchanged: a server that issued the agent a fresh link still binds
+// the secret it was first connected with. Whatever was stored at to is
+// replaced.
+func Relink(project, from, to string) error {
+	return withLock(true, func(d string) error {
+		s, err := load(d)
+		if err != nil {
+			return err
+		}
+		e, ok := getEntry(s, project, from)
+		if !ok || !e.Agent {
+			return fmt.Errorf("no agent connection is stored at that link")
+		}
+		byKey := s[NormalizeProject(project)]
+		moves := map[string]string{from: to}
+		for key, raw := range byKey {
+			if rest, ok := strings.CutPrefix(key, from+"#"); ok {
+				moves[key] = to + "#" + rest
+				continue
+			}
+			if m := decodeEntry(raw).MovedTo; m != nil && m.Agent == from {
+				ce := decodeEntry(raw)
+				ce.MovedTo = &MovedTo{Agent: to, Conv: m.Conv}
+				setEntry(&s, project, key, ce)
+			}
+		}
+		for old, nu := range moves {
+			raw := byKey[old]
+			delete(byKey, old)
+			byKey[nu] = raw
+		}
+		return save(d, s)
+	})
+}
+
 // SetPeerID records the identity a server assigned, so a later connect can
 // ask for it back (see hubconn.DialOptions.AgentID).
 func SetPeerID(target Target, peerID string) error {

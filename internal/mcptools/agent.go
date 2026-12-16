@@ -73,6 +73,10 @@ type agentSession struct {
 	remindEvery  time.Duration
 	leaving      bool
 	reconnecting bool
+	// relinking says a fresh link is being dialled with this agent's
+	// identity. The server closes the current socket when that dial
+	// arrives, and that close is the switch, not a drop.
+	relinking bool
 	// downNotified says the agent's drop was said: in push mode it is
 	// said only once the reconnect is overdue (see quietrestart.go).
 	downNotified bool
@@ -293,7 +297,7 @@ func (ag *agentSession) openAll(a *hubconn.Agent, items []wire.Assignment, annou
 	// conversation: with a thousand conversations the file holds a
 	// thousand entries, and reading it a thousand times is the slow part.
 	var stored map[string]connstore.Entry
-	if entries, err := connstore.ListForProject(ag.target.Project); err == nil {
+	if entries, err := connstore.ListForProject(ag.targetNow().Project); err == nil {
 		stored = make(map[string]connstore.Entry, len(entries))
 		for _, le := range entries {
 			stored[le.Target.Link] = le.Entry
@@ -338,10 +342,25 @@ func (ag *agentSession) openAll(a *hubconn.Agent, items []wire.Assignment, annou
 	return opened, failed
 }
 
+// linkNow is the link the agent dials. A fresh link the server issues
+// replaces it while the agent runs (see relinkOpenAgent).
+func (ag *agentSession) linkNow() string {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	return ag.link
+}
+
+// targetNow is where the agent is stored; it changes with its link.
+func (ag *agentSession) targetNow() connstore.Target {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	return ag.target
+}
+
 // childTarget is where one conversation's identity and read position are
 // stored.
 func (ag *agentSession) childTarget(conv string) connstore.Target {
-	return connstore.AgentConvTarget(ag.target, conv)
+	return connstore.AgentConvTarget(ag.targetNow(), conv)
 }
 
 // openChild opens one conversation and installs it as a session, reusing
@@ -616,7 +635,7 @@ func (ag *agentSession) handleEvent(a *hubconn.Agent, ev hubconn.AgentEvent) {
 		// Outside opMu: giving up takes it, and a reconnect is started
 		// rather than run here.
 		ag.mu.Lock()
-		stale := ag.agent != a
+		stale := ag.agent != a || ag.relinking
 		ag.mu.Unlock()
 		if !stale {
 			ag.scheduleReconnect(a)
@@ -937,25 +956,38 @@ func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, ge
 // scheduled says the server announced a restart, which the notices name
 // as the cause.
 func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled bool) (done bool, err error) {
-	stored, _, err := connstore.Get(ag.target)
+	// The link and where it is stored are read with the attempt's
+	// generation: a fresh link taken meanwhile (relinkOpenAgent) moves
+	// both and starts a new generation, and this attempt is then over.
+	ag.mu.Lock()
+	link, target := ag.link, ag.target
+	superseded := ag.leaving || ag.gen != gen
+	ag.mu.Unlock()
+	if superseded {
+		return true, nil
+	}
+	// endIfCurrent gives the agent up only if this attempt is still its
+	// current one.
+	endIfCurrent := func(why string) { ag.endIf(gen, why) }
+	stored, _, err := connstore.Get(target)
 	if err != nil {
-		ag.end(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: the connection "+
+		endIfCurrent(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: the connection "+
 			"store could not be read (%v), so its identity is unknown. Fix the file, then call "+
 			"hub_connect.", ag.name, err))
 		return true, err
 	}
 	if stored.ReconnectSecret == "" {
-		ag.end(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: its stored "+
+		endIfCurrent(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: its stored "+
 			"identity is gone. Call hub_connect when ready.", ag.name))
 		return true, errors.New("no stored identity")
 	}
-	conn, a, err := hubconn.DialAny(ag.link, hubconn.DialOptions{
+	conn, a, err := hubconn.DialAny(link, hubconn.DialOptions{
 		ReconnectSecret: stored.ReconnectSecret, AgentID: stored.PeerID, Name: ag.display,
 	})
 	if err != nil {
 		var refused *hubconn.HandshakeRefusedError
 		if errors.As(err, &refused) && refused.Deliberate() {
-			ag.end(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: the server "+
+			endIfCurrent(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: the server "+
 				"refused it outright (%v). That does not change on a retry.", ag.name, err))
 			return true, err
 		}
@@ -963,7 +995,7 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 	}
 	if a == nil {
 		conn.Close()
-		ag.end(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: its link now "+
+		endIfCurrent(fmt.Sprintf("Automatic reconnect of agent connection %q STOPPED: its link now "+
 			"answers as a single conversation, not as an agent.", ag.name))
 		return true, errors.New("not an agent link any more")
 	}
@@ -979,7 +1011,7 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 	opened, failed := ag.install(a)
 	ag.opMu.Unlock()
 	a.OnEvent(func(ev hubconn.AgentEvent) { ag.handleEvent(a, ev) })
-	_ = connstore.Upsert(ag.target, connstore.Entry{
+	_ = connstore.Upsert(target, connstore.Entry{
 		PeerID: a.AgentID(), Name: a.Name(), LocalName: ag.name, ReconnectSecret: stored.ReconnectSecret,
 		LastConnectedAt: time.Now().UTC(), Connected: true, Holder: selfHolder(), Agent: true,
 		Realm: stored.Realm, Presence: ag.presence, OwnEchoes: ag.ownEchoes,
@@ -1023,9 +1055,20 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 // end gives the agent connection up: every conversation is released, the
 // stored mark says it is no longer held, and the reader is told why.
 func (ag *agentSession) end(why string) {
+	ag.endIf(-1, why)
+}
+
+// endIf is end for an attempt of generation gen: once a newer generation
+// has started, or the agent has ended, it does nothing. A negative gen
+// ends the agent whatever its generation.
+func (ag *agentSession) endIf(gen int, why string) {
 	ag.opMu.Lock()
 	defer ag.opMu.Unlock()
 	ag.mu.Lock()
+	if gen >= 0 && (ag.leaving || ag.gen != gen) {
+		ag.mu.Unlock()
+		return
+	}
 	ag.leaving = true
 	ag.gen++
 	if ag.newTimer != nil {
@@ -1067,7 +1110,7 @@ func (ag *agentSession) end(why string) {
 		delete(ag.hub.agents, ag.name)
 	}
 	ag.hub.mu.Unlock()
-	_ = connstore.MarkDisconnected(ag.target)
+	_ = connstore.MarkDisconnected(ag.targetNow())
 	if why != "" {
 		ag.alert(why)
 	}
@@ -1273,10 +1316,10 @@ func (ag *agentSession) listing(f listFilter) []string {
 		}
 	}
 	header := fmt.Sprintf("%s — AGENT connection, %s, %d conversation(s) open (link=%s). Its "+
-		"conversations, each addressed by its own name:", ag.name, state, len(children), ag.link)
+		"conversations, each addressed by its own name:", ag.name, state, len(children), ag.linkNow())
 	if f.active() {
 		header = fmt.Sprintf("%s — AGENT connection, %s, %d conversation(s) open (link=%s), %d "+
-			"matching the filter:", ag.name, state, len(children), ag.link, len(matched))
+			"matching the filter:", ag.name, state, len(children), ag.linkNow(), len(matched))
 	}
 	lines := []string{header}
 	if f.limit > 0 && len(matched) > f.limit {
@@ -1304,11 +1347,11 @@ func (ag *agentSession) disconnect(remove bool) string {
 	if !remove {
 		return fmt.Sprintf("disconnected the agent connection %q and all its conversations", ag.name)
 	}
-	entries, err := connstore.ListForProject(ag.target.Project)
+	entries, err := connstore.ListForProject(ag.targetNow().Project)
 	removed := 0
 	if err == nil {
 		for _, le := range entries {
-			if strings.HasPrefix(le.Target.Link, ag.link+"#") {
+			if strings.HasPrefix(le.Target.Link, ag.linkNow()+"#") {
 				if ok, _ := connstore.Delete(le.Target); ok {
 					removed++
 				}
@@ -1316,7 +1359,7 @@ func (ag *agentSession) disconnect(remove bool) string {
 		}
 	}
 	return fmt.Sprintf("disconnected the agent connection %q and all its conversations", ag.name) +
-		removeStored(true, ag.target) +
+		removeStored(true, ag.targetNow()) +
 		fmt.Sprintf("; the stored read positions of %d conversation(s) are removed too", removed)
 }
 

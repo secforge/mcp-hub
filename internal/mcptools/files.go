@@ -271,7 +271,7 @@ func fileUploadRefusal(ev hubconn.Event) string {
 // agent's own for a conversation of an agent connection.
 func (h *Hub) sessionLink(s *session) string {
 	if s.agent != nil {
-		return s.agent.link
+		return s.agent.linkNow()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -358,7 +358,7 @@ func (h *Hub) knownHost(host string) bool {
 		links = append(links, h.sessionLink(s))
 	}
 	for _, ag := range h.allAgents() {
-		links = append(links, ag.link)
+		links = append(links, ag.linkNow())
 	}
 	for _, l := range links {
 		if b, err := httpBase(l); err == nil && strings.EqualFold(b.Host, host) {

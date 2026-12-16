@@ -67,7 +67,7 @@ func (s *session) serverOf() string {
 	link := s.connTarget.Link
 	s.mu.Unlock()
 	if link == "" && s.agent != nil {
-		link = s.agent.link
+		link = s.agent.linkNow()
 	}
 	u, err := url.Parse(link)
 	if err != nil || u.Host == "" {

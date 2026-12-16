@@ -68,6 +68,17 @@ type Server struct {
 	refuse map[string]string
 	// RefuseDial makes the next dials fail with this HTTP status.
 	RefuseDial int
+	// HoldDial, when set, holds every dial until it is closed.
+	HoldDial chan struct{}
+	// RefuseToken refuses with 401 every dial whose credential starts
+	// with it, as a server refuses a token it replaced.
+	RefuseToken string
+	// SupersedeWith, when set, is the close code a socket gets when a
+	// later dial takes its place, as a server closes a superseded one.
+	SupersedeWith int
+	// AnswerAs, when set, is the agentId the handshake names instead of
+	// AgentID.
+	AnswerAs string
 	// PingEvery, when set, pings the agent socket at that interval, as the
 	// real server does.
 	PingEvery time.Duration
@@ -116,9 +127,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.headers = append(s.headers, r.Header.Clone())
 	refuse := s.RefuseDial
+	hold, refuseToken := s.HoldDial, s.RefuseToken
 	s.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	if refuse != 0 {
 		http.Error(w, "refused", refuse)
+		return
+	}
+	if refuseToken != "" && strings.HasPrefix(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), refuseToken) {
+		http.Error(w, "unknown token", http.StatusUnauthorized)
 		return
 	}
 	if v, _ := strconv.Atoi(r.Header.Get("Hub-Protocol-Version")); v < 5 {
@@ -132,18 +151,28 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	if s.ws != nil {
+		if code := s.SupersedeWith; code != 0 {
+			s.writeMu.Lock()
+			_ = s.ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, "superseded"),
+				time.Now().Add(time.Second))
+			s.writeMu.Unlock()
+		}
 		s.ws.Close()
 	}
 	s.ws = ws
 	s.dials++
 	s.open = map[string]bool{}
 	agentFeatures := s.AgentFeatures
+	agentID := AgentID
+	if s.AnswerAs != "" {
+		agentID = s.AnswerAs
+	}
 	items := make([]wire.Assignment, 0, len(s.order))
 	for _, c := range s.order {
 		items = append(items, s.grants[c])
 	}
 	s.mu.Unlock()
-	s.write(ws, wire.AgentJoined{Type: wire.TypeAgentJoined, AgentID: AgentID, Name: "test agent",
+	s.write(ws, wire.AgentJoined{Type: wire.TypeAgentJoined, AgentID: wire.OpaqueID(agentID), Name: "test agent",
 		ServerVersion: wire.ProtocolVersion, Features: agentFeatures})
 	s.write(ws, wire.Assignments{Type: wire.TypeAssignments, Items: items})
 	if every := s.PingEvery; every > 0 {

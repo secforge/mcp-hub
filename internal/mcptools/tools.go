@@ -1999,7 +1999,9 @@ func (h *Hub) registerTools(s *server.MCPServer) {
 					"the server from how it looks. Keep the exact string: reconnecting after a "+
 					"drop presents this same link again. Many links are single-use, and what "+
 					"authorizes resuming one is a secret this client stores per link and presents "+
-					"for you — there is nothing for you to keep alongside the link")),
+					"for you — there is nothing for you to keep alongside the link. A new link a server "+
+					"issued for an agent this client already has moves that agent to it, keeping "+
+					"its conversations and read positions")),
 			mcp.WithString("name", mcp.Description(
 				"Optional: your display name, as the others in the session see you. Left out, it is "+
 					"the name this link was last connected with, or else the name of this project's "+
@@ -2968,6 +2970,9 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 	if res := h.movedAlreadyOpen(ctx, req, as); res != nil {
 		return res, nil
 	}
+	if res := h.relinkOpenAgent(ctx, req); res != nil {
+		return res, nil
+	}
 	s, err := h.open(as)
 	if err != nil {
 		return mcp.NewToolResultError(err.Error()), nil
@@ -3041,6 +3046,15 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		target.Project = connstore.NormalizeProject(dir)
 	}
 	stored, _, storeErr := connstore.Get(target)
+	// A FRESH LINK the server issued an agent this client has stored:
+	// dialled with that agent's identity, and the agent moves to it only
+	// once the server has answered as that agent (see Relink).
+	var relinkFrom *connstore.Target
+	if storeErr == nil && !stored.Agent {
+		if from, e, ok := storedAgentFor(target.Project, link); ok {
+			stored, relinkFrom = e, &from
+		}
+	}
 	// AN OMITTED NAME KEEPS THE ONE THIS LINK LAST USED. The whole entry
 	// is rewritten after a successful connect, so taking "" literally
 	// erases the display name every other peer sees this connection by,
@@ -3162,6 +3176,16 @@ func (h *Hub) handleConnect(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		AgePublicKey:    agePublicKey,
 		Key:             key,
 	})
+	if relinkFrom != nil {
+		if res := checkRelinkDial(conn, agent, err, stored.PeerID); res != nil {
+			return res, nil
+		}
+		if err := connstore.Relink(target.Project, relinkFrom.Link, link); err != nil {
+			agent.Close()
+			return relinkRefusal(fmt.Sprintf("The fresh link answered as this agent, but it could "+
+				"not be stored: %v.", err)), nil
+		}
+	}
 	if err == nil && agent != nil {
 		// The server answered as an agent connection: many conversations
 		// on one socket, each becoming its own session.
@@ -4739,7 +4763,7 @@ func (h *Hub) handleRemove(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 	// An open agent connection, by its name or its link: removed through
 	// its own disconnect, which also removes its conversations' entries.
 	for _, ag := range h.allAgents() {
-		if ag.name == name || (link != "" && ag.link == link) {
+		if ag.name == name || (link != "" && ag.linkNow() == link) {
 			return h.disconnectAndRemove(ctx, ag.name)
 		}
 	}

@@ -369,6 +369,12 @@ title, access and unread count. The agent connection's own name is at most
   conversation.
 * A server too busy to accept the connection right now (`503` with code
   `busy`) is dialled again after its `Retry-After`, up to 5 times.
+* A *fresh link* the server issues an existing agent
+  (`…#<token>&agent=<id>`) is connected like any other. The client dials it
+  with the stored agent's identity and, once the server answers as that
+  agent, moves the agent to it with every conversation, name, key and read
+  position. An agent open at the time switches in place. A link answered
+  as another agent, or refused, changes nothing.
 * The number of conversations is the server's decision and is not capped by
   the client (tested with 1000). The limit of 8 connections counts the agent
   connection as one.

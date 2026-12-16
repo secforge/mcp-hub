@@ -61,7 +61,7 @@ func (h *Hub) handleRename(ctx context.Context, req mcp.CallToolRequest) (*mcp.C
 			return mcp.NewToolResultError("an agent connection's name is at most 16 characters: " +
 				"its conversations are named after it; nothing changed"), nil
 		}
-		link, target, ownEchoes, presence, agent = ag.link, ag.target, ag.ownEchoes, ag.presence, true
+		link, target, ownEchoes, presence, agent = ag.linkNow(), ag.targetNow(), ag.ownEchoes, ag.presence, true
 	} else {
 		s, err := h.session(from)
 		if err != nil {
