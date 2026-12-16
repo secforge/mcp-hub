@@ -631,6 +631,12 @@ func (ag *agentSession) release(s *session, why string, forget bool) {
 // since been replaced are ignored: they describe a connection that no
 // longer exists.
 func (ag *agentSession) handleEvent(a *hubconn.Agent, ev hubconn.AgentEvent) {
+	if ev.Kind == "approval" {
+		// Recorded and acked already (approvalArrived); only the notice is
+		// left, and it is said whichever socket it came on.
+		ag.alert(strings.TrimSuffix(strings.TrimPrefix(ev.Reason, "[hub: "), "]"))
+		return
+	}
 	if ev.Kind == "down" {
 		// Outside opMu: giving up takes it, and a reconnect is started
 		// rather than run here.
@@ -1186,6 +1192,16 @@ func (ag *agentSession) connectSummary(opened []*session, failed map[string]stri
 	if line := startAccountsLine(ag.startAccounts()); line != "" {
 		b.WriteString("This agent " + line + ". Only when the user or an operator instruction asks " +
 			"you to contact a person.\n")
+	}
+	ag.mu.Lock()
+	a := ag.agent
+	ag.mu.Unlock()
+	if a != nil {
+		if _, ok := a.ApprovalsLimits(); ok {
+			b.WriteString(fmt.Sprintf("Approvals: hub_approval_request(connection: %q) asks a person "+
+				"for a signed approval on their phone, as this agent; naming one of its conversations "+
+				"asks the same way. The verified answer arrives later as a delivered message.\n", ag.name))
+		}
 	}
 	if len(opened) > 0 && len(opened) <= 20 {
 		b.WriteString("Open conversations:\n")

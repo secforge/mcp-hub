@@ -17,12 +17,20 @@ type ApprovalFrame struct {
 	OKStated   bool
 }
 
+// ApprovalAcker acknowledges approval answers and questions on the
+// connection they arrived on: a conversation (Conn) or an agent
+// connection (Agent).
+type ApprovalAcker interface {
+	ApprovalAnswerAck(requestID string) error
+	ApprovalQuestionAck(requestID string) error
+}
+
 // ApprovalHandler processes an approvalAnswer, approvalQuestion or
-// approvalClosed as it
-// arrives, before it is buffered: it verifies and records the outcome,
-// acks an answer, and returns the notice the reader is shown. An empty
-// notice drops the event. Set once, by whoever holds the approval state.
-var ApprovalHandler func(c *Conn, ev Event) string
+// approvalClosed as it arrives, before it is buffered: it verifies and
+// records the outcome, acks an answer on the connection it arrived on,
+// and returns the notice the reader is shown. An empty notice drops the
+// event. Set once, by whoever holds the approval state.
+var ApprovalHandler func(on ApprovalAcker, ev Event) string
 
 func decodeApproval(t wire.Type, raw []byte) (Event, bool) {
 	switch t {

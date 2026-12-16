@@ -77,6 +77,9 @@ type AgentEvent struct {
 	// answers a malformed handle unwrapped, so it is never mistaken for a
 	// real conversation.
 	ErrCode string
+	// approval is an arriving approval answer, question or close, handled
+	// only once the agent is in use (see dispatch).
+	approval *Event
 }
 
 // errAgentDown ends every open conversation when the agent socket does.
@@ -189,6 +192,18 @@ func (a *Agent) dispatch() {
 		a.evQueue = a.evQueue[1:]
 		f := a.evHandler
 		a.evMu.Unlock()
+		if ev.approval != nil {
+			// Handled here, not as it arrives: dispatch runs only once
+			// somebody uses this agent (OnEvent), so a socket that is
+			// dialled and dropped unused acks nothing, and the server
+			// delivers the answer again where its notice can be said.
+			if h := ApprovalHandler; h != nil {
+				if notice := h(a, *ev.approval); notice != "" {
+					f(AgentEvent{Kind: "approval", Reason: notice})
+				}
+			}
+			continue
+		}
 		f(ev)
 		if ev.Kind == "down" {
 			return
@@ -297,6 +312,12 @@ func (a *Agent) readLoop() {
 					ApprovalNeeded: approvalNeeded(e)}}) {
 				continue
 			}
+			if strings.HasPrefix(e.ID, approvalCallPrefix) {
+				a.emit(AgentEvent{Kind: "approval", Reason: fmt.Sprintf("[hub: a late refusal arrived "+
+					"to an approval call: %s (%s). hub_approvals() shows where the request stands]",
+					e.Message, e.Code)})
+				continue
+			}
 			ev, ok := decodeEvent(raw)
 			if !ok {
 				continue
@@ -317,6 +338,9 @@ func (a *Agent) readLoop() {
 			a.mu.Unlock()
 			a.emit(AgentEvent{Kind: "serverStopping"})
 		default:
+			if a.approvalFrame(wire.FrameType(raw), raw) {
+				continue
+			}
 			// An unwrapped frame of a type this client does not know is
 			// dropped, as any unknown frame is.
 			debugf("agent: unknown frame dropped: %s", raw)
@@ -782,10 +806,11 @@ func callers(skip, n int) string {
 var searchWait = 30 * time.Second
 
 type searchAnswer struct {
-	results wire.SearchResults
-	started wire.ConversationStarted
-	group   wire.GroupStarted
-	err     error
+	approval *Event
+	results  wire.SearchResults
+	started  wire.ConversationStarted
+	group    wire.GroupStarted
+	err      error
 }
 
 // SearchError is the server's refusal of a search.

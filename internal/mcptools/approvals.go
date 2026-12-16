@@ -37,11 +37,87 @@ func approvalAskerName() string {
 	return "mcp-hub"
 }
 
-// askerName is how this client names itself in a request asked on conn:
-// its display name there, the name the others in that conversation know
-// it by, else the project folder's name.
-func askerName(conn *hubconn.Conn) string {
-	if n := conn.Name(); n != "" {
+// approvalChannel is where approval requests are asked: the agent
+// connection for an agent's conversations, else the connection itself.
+type approvalChannel interface {
+	ApprovalsLimits() (wire.ApprovalsFeature, bool)
+	ApprovalRequest(requestID string, approvers []string, envelope, expiresAt string) (hubconn.Event, bool, error)
+	ApprovalWithdraw(requestID string) (hubconn.Event, bool, error)
+	ApprovalRevise(requestID, envelope string) (hubconn.Event, bool, error)
+	Name() string
+}
+
+// approvalAsker is where one tool call asks: the connection name its
+// requests are recorded under, the channel, and the agent, if it is one.
+type approvalAsker struct {
+	name string
+	ch   approvalChannel
+	ag   *agentSession
+}
+
+// owns reports whether a request recorded under connection was asked
+// here: under this name, or, for an agent, on one of its conversations —
+// open now, or named after the agent, as its conversations are, once
+// gone. The server holds such requests as the agent's.
+func (a approvalAsker) owns(connection string) bool {
+	if connection == a.name {
+		return true
+	}
+	if a.ag == nil {
+		return false
+	}
+	if strings.HasPrefix(connection, a.name+"-") {
+		return true
+	}
+	a.ag.mu.Lock()
+	defer a.ag.mu.Unlock()
+	for _, c := range a.ag.children {
+		if c.name == connection {
+			return true
+		}
+	}
+	return false
+}
+
+// approvalAskerFor resolves the connection a tool call names to where its
+// approvals are asked. An agent connection asks as itself, so naming the
+// agent or any of its conversations asks on the agent connection.
+func (h *Hub) approvalAskerFor(req mcp.CallToolRequest) (approvalAsker, *mcp.CallToolResult) {
+	name, err := req.RequireString("connection")
+	if err != nil {
+		return approvalAsker{}, mcp.NewToolResultError(err.Error())
+	}
+	h.mu.Lock()
+	ag := h.agents[name]
+	h.mu.Unlock()
+	if ag == nil {
+		s, err := h.session(name)
+		if err != nil {
+			return approvalAsker{}, mcp.NewToolResultError(err.Error())
+		}
+		if s.agent == nil {
+			conn, _ := s.activeConn()
+			if conn == nil {
+				return approvalAsker{}, s.notConnected()
+			}
+			return approvalAsker{name: s.name, ch: conn}, nil
+		}
+		ag = s.agent
+	}
+	ag.mu.Lock()
+	a := ag.agent
+	ag.mu.Unlock()
+	if a == nil || !a.Connected() {
+		return approvalAsker{}, mcp.NewToolResultError(fmt.Sprintf("agent connection %q is not "+
+			"connected right now; approvals are asked on it. Try again once it is back", ag.name))
+	}
+	return approvalAsker{name: ag.name, ch: a, ag: ag}, nil
+}
+
+// askerName is how this client names itself in a request asked on ch:
+// its display name there, else the project folder's name.
+func askerName(ch approvalChannel) string {
+	if n := ch.Name(); n != "" {
 		return n
 	}
 	return approvalAskerName()
@@ -60,6 +136,16 @@ func (h *Hub) ownNames() []string {
 	for _, s := range sessions {
 		if conn, _ := s.activeConn(); conn != nil && conn.Name() != "" && !slices.Contains(names, conn.Name()) {
 			names = append(names, conn.Name())
+		}
+	}
+	// An agent asks as itself, under its own name, with or without a
+	// conversation open.
+	for _, ag := range h.allAgents() {
+		ag.mu.Lock()
+		a := ag.agent
+		ag.mu.Unlock()
+		if a != nil && a.Name() != "" && !slices.Contains(names, a.Name()) {
+			names = append(names, a.Name())
 		}
 	}
 	return names
@@ -157,7 +243,7 @@ func approvalVerifyTool() mcp.Tool {
 }
 
 func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	s, conn, bad := h.forRequest(req)
+	asker, bad := h.approvalAskerFor(req)
 	if bad != nil {
 		return bad, nil
 	}
@@ -169,11 +255,10 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 	if err != nil || strings.TrimSpace(text) == "" {
 		return mcp.NewToolResultError("text is required: the question the person answers"), nil
 	}
-	limits, offered := conn.ApprovalsLimits()
+	limits, offered := asker.ch.ApprovalsLimits()
 	if !offered {
 		return mcp.NewToolResultError(fmt.Sprintf("%s does not offer approvals: the server declares "+
-			"no approvals feature here (not on a read-only share, nor on a WhatsApp or Signal "+
-			"conversation)", s.name)), nil
+			"no approvals feature there", asker.name)), nil
 	}
 	if _, err := approvals.LoadApprover(approver); err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("cannot ask %s: %v. An approver's key lines are "+
@@ -198,7 +283,7 @@ func (h *Hub) handleApprovalRequest(ctx context.Context, req mcp.CallToolRequest
 			return mcp.NewToolResultError("an empty name in actors"), nil
 		}
 	}
-	placed, msg := placeApproval(s, conn, approvalAsk{approver: approver, text: text,
+	placed, msg := placeApproval(asker, approvalAsk{approver: approver, text: text,
 		choices: choices, actors: actors, lifetime: lifetime})
 	if msg != "" {
 		return mcp.NewToolResultError(msg), nil
@@ -236,11 +321,10 @@ type placedApproval struct {
 	phones    int
 }
 
-// placeApproval records and sends one approval request on conn, s's
-// connection. msg says why nothing was asked, or that the outcome is
-// unknown.
-func placeApproval(s *session, conn *hubconn.Conn, ask approvalAsk) (placedApproval, string) {
-	limits, _ := conn.ApprovalsLimits()
+// placeApproval records and sends one approval request where asker
+// asks. msg says why nothing was asked, or that the outcome is unknown.
+func placeApproval(asker approvalAsker, ask approvalAsk) (placedApproval, string) {
+	limits, _ := asker.ch.ApprovalsLimits()
 	keys, err := approvals.LoadApprover(ask.approver)
 	if err != nil {
 		return placedApproval{}, fmt.Sprintf("cannot ask %s: %v", ask.approver, err)
@@ -262,7 +346,7 @@ func placeApproval(s *session, conn *hubconn.Conn, ask approvalAsk) (placedAppro
 			return err
 		}
 		plain, err := approvals.Request{Actors: ask.actors,
-			Asker: approvals.Asker{AgeRecipient: identity.Recipient().String(), Name: askerName(conn)},
+			Asker: approvals.Asker{AgeRecipient: identity.Recipient().String(), Name: askerName(asker.ch)},
 			// Comments: this client reports a comment beside a choice (AnswerText),
 			// so the phone may attach one (revision 3).
 			// Decline: this client reports a declined answer (revision 4).
@@ -281,7 +365,7 @@ func placeApproval(s *session, conn *hubconn.Conn, ask approvalAsk) (placedAppro
 		// Recorded before it is sent: an answer can come back faster than
 		// this call returns.
 		st.Requests[requestID] = &approvals.Entry{RequestID: requestID, Approver: ask.approver,
-			Connection: s.name, Request: string(plain), ExpiresAt: expiresAt, State: approvals.StateOpen,
+			Connection: asker.name, Request: string(plain), ExpiresAt: expiresAt, State: approvals.StateOpen,
 			Fixed: ask.fixed}
 		return nil
 	})
@@ -298,7 +382,7 @@ func placeApproval(s *session, conn *hubconn.Conn, ask approvalAsk) (placedAppro
 	for _, k := range keys {
 		fingerprints = append(fingerprints, k.Fingerprint)
 	}
-	ev, ok, err := conn.ApprovalRequest(requestID, fingerprints, envelope, expiresAt)
+	ev, ok, err := asker.ch.ApprovalRequest(requestID, fingerprints, envelope, expiresAt)
 	switch {
 	case err != nil:
 		forget()
@@ -319,14 +403,14 @@ func placeApproval(s *session, conn *hubconn.Conn, ask approvalAsk) (placedAppro
 
 func approvalRefusal(ev hubconn.Event, approver string) string {
 	why := map[string]string{
-		"not_allowed": approver + " has not allowed this conversation to ask for approvals, or can " +
-			"no longer read it",
+		"not_allowed": approver + " has not allowed this agent to ask them for approvals (a switch per " +
+			"agent on the server's Agents page)",
 		"unknown_approver":   "the server knows no paired, unrevoked phone with " + approver + "'s keys",
 		"ambiguous_approver": approver + "'s key file holds phones of two different people",
 		"bad_request":        "the server found the request malformed or out of range",
 		"read_only":          "this conversation may not write",
-		"too_many": "too many requests are open (at most 20 for this client, 50 per approver in " +
-			"this conversation); wait for answers or withdraw some with hub_approval_withdraw",
+		"too_many": "too many requests are open (at most 20 for this agent, 50 per approver); " +
+			"wait for answers or withdraw some with hub_approval_withdraw",
 	}[ev.Code]
 	if why == "" {
 		why = noticeText(ev.Text)
@@ -335,7 +419,7 @@ func approvalRefusal(ev hubconn.Event, approver string) string {
 }
 
 func (h *Hub) handleApprovalWithdraw(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	s, conn, bad := h.forRequest(req)
+	asker, bad := h.approvalAskerFor(req)
 	if bad != nil {
 		return bad, nil
 	}
@@ -354,14 +438,14 @@ func (h *Hub) handleApprovalWithdraw(ctx context.Context, req mcp.CallToolReques
 	switch {
 	case !found:
 		return mcp.NewToolResultError(fmt.Sprintf("this client has no request %s", requestID)), nil
-	case entry.Connection != s.name:
+	case !asker.owns(entry.Connection):
 		return mcp.NewToolResultError(fmt.Sprintf("request %s was asked on %s, not %s", requestID,
-			entry.Connection, s.name)), nil
+			entry.Connection, asker.name)), nil
 	case !entry.Waiting():
 		return mcp.NewToolResultText(fmt.Sprintf("Request %s is already %s; nothing to withdraw.",
 			requestID, entry.State)), nil
 	}
-	ev, ok, err := conn.ApprovalWithdraw(requestID)
+	ev, ok, err := asker.ch.ApprovalWithdraw(requestID)
 	switch {
 	case err != nil:
 		return mcp.NewToolResultError("the withdraw could not be sent: " + noticeText(err.Error())), nil
@@ -565,7 +649,7 @@ func expired(at string, now time.Time) bool {
 // approvalArrived is hubconn.ApprovalHandler: it verifies and records an
 // answer or a close as it arrives, acks an answer once it is recorded,
 // and returns what the reader is told.
-func approvalArrived(c *hubconn.Conn, ev hubconn.Event) string {
+func approvalArrived(c hubconn.ApprovalAcker, ev hubconn.Event) string {
 	a := ev.Approval
 	if a == nil {
 		return ""
@@ -586,7 +670,7 @@ func approvalArrived(c *hubconn.Conn, ev hubconn.Event) string {
 			state := approvals.StateExpired
 			if a.State == approvals.StateWithdrawn {
 				how, state = "withdrawn by the server (the person switched approvals off for this "+
-					"conversation)", approvals.StateWithdrawn
+					"agent, or the agent was revoked)", approvals.StateWithdrawn
 			}
 			e.Close(state, now)
 			text = fmt.Sprintf("[hub: APPROVAL CLOSED — request %s to %s was %s, unanswered.%s Nobody "+
@@ -810,7 +894,7 @@ func clip(s string, n int) string {
 }
 
 func (h *Hub) handleApprovalRevise(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-	s, conn, bad := h.forRequest(req)
+	asker, bad := h.approvalAskerFor(req)
 	if bad != nil {
 		return bad, nil
 	}
@@ -822,10 +906,10 @@ func (h *Hub) handleApprovalRevise(ctx context.Context, req mcp.CallToolRequest)
 	if err != nil || strings.TrimSpace(text) == "" {
 		return mcp.NewToolResultError("text is required: the revised request, answering the question"), nil
 	}
-	limits, offered := conn.ApprovalsLimits()
+	limits, offered := asker.ch.ApprovalsLimits()
 	if !offered || !limits.Questions {
 		return mcp.NewToolResultError(fmt.Sprintf("%s does not take revisions: the server declares no "+
-			"approval questions here", s.name)), nil
+			"approval questions there", asker.name)), nil
 	}
 	choices := req.GetStringSlice("choices", nil)
 	if choices != nil {
@@ -845,8 +929,8 @@ func (h *Hub) handleApprovalRevise(ctx context.Context, req mcp.CallToolRequest)
 		switch {
 		case e == nil:
 			return fmt.Errorf("this client has no request %s", requestID)
-		case e.Connection != s.name:
-			return fmt.Errorf("request %s was asked on %s, not %s", requestID, e.Connection, s.name)
+		case !asker.owns(e.Connection):
+			return fmt.Errorf("request %s was asked on %s, not %s", requestID, e.Connection, asker.name)
 		case e.State != approvals.StateQuestioned:
 			return fmt.Errorf("request %s is %s, with no question waiting for a revision", requestID, e.State)
 		}
@@ -908,7 +992,7 @@ func (h *Hub) handleApprovalRevise(ctx context.Context, req mcp.CallToolRequest)
 			return nil
 		})
 	}
-	ev, ok, err := conn.ApprovalRevise(requestID, envelope)
+	ev, ok, err := asker.ch.ApprovalRevise(requestID, envelope)
 	switch {
 	case err != nil:
 		undo()

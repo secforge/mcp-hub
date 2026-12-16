@@ -177,35 +177,32 @@ func approverChoice(fit, names []string) string {
 	return "nobody"
 }
 
-// approvalHost picks the conversation to ask on: s's own where it takes
-// approval requests, else another of the same agent connection's that
-// does, by name.
-func approvalHost(ag *agentSession, s *session) (*session, *hubconn.Conn) {
+// approvalHost picks where to ask: the agent connection, for an act of
+// an agent or one of its conversations, else s's own connection, where
+// it takes approval requests.
+func approvalHost(ag *agentSession, s *session) (approvalAsker, bool) {
+	if ag == nil && s != nil {
+		ag = s.agent
+	}
+	if ag != nil {
+		ag.mu.Lock()
+		a := ag.agent
+		ag.mu.Unlock()
+		if a != nil && a.Connected() {
+			if _, ok := a.ApprovalsLimits(); ok {
+				return approvalAsker{name: ag.name, ch: a, ag: ag}, true
+			}
+		}
+		return approvalAsker{}, false
+	}
 	if s != nil {
 		if conn, _ := s.activeConn(); conn != nil {
 			if _, ok := conn.ApprovalsLimits(); ok {
-				return s, conn
+				return approvalAsker{name: s.name, ch: conn}, true
 			}
 		}
 	}
-	if ag == nil {
-		return nil, nil
-	}
-	ag.mu.Lock()
-	children := make([]*session, 0, len(ag.children))
-	for _, c := range ag.children {
-		children = append(children, c)
-	}
-	ag.mu.Unlock()
-	sort.Slice(children, func(i, j int) bool { return children[i].name < children[j].name })
-	for _, c := range children {
-		if conn, _ := c.activeConn(); conn != nil && conn.Connected() {
-			if _, ok := conn.ApprovalsLimits(); ok {
-				return c, conn
-			}
-		}
-	}
-	return nil, nil
+	return approvalAsker{}, false
 }
 
 // askForAct places the approval request a guarded act needs and says
@@ -219,12 +216,12 @@ func askForAct(ag *agentSession, s *session, need *hubconn.ApprovalNeeded, wante
 	if msg != "" {
 		return mcp.NewToolResultError("nothing was done: " + msg + ".")
 	}
-	host, conn := approvalHost(ag, s)
-	if host == nil {
-		return mcp.NewToolResultError("nothing was done: it needs a person's approval, and no " +
-			"conversation of this agent connection takes approval requests to ask it on.")
+	host, ok := approvalHost(ag, s)
+	if !ok {
+		return mcp.NewToolResultError("nothing was done: it needs a person's approval, and this " +
+			"connection takes no approval requests to ask it on.")
 	}
-	limits, _ := conn.ApprovalsLimits()
+	limits, _ := host.ch.ApprovalsLimits()
 	lifetime := gatedLifetime
 	if m := approvalMaxLifetime(limits); m < lifetime {
 		lifetime = m
@@ -233,7 +230,7 @@ func askForAct(ag *agentSession, s *session, need *hubconn.ApprovalNeeded, wante
 	if len(choices) == 0 {
 		choices = approvals.Choices
 	}
-	placed, msg := placeApproval(host, conn, approvalAsk{approver: approver, text: need.Text,
+	placed, msg := placeApproval(host, approvalAsk{approver: approver, text: need.Text,
 		choices: choices, lifetime: lifetime, fixed: true})
 	if msg != "" {
 		return mcp.NewToolResultError("nothing was done: it needs a person's approval, and asking " +

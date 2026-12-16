@@ -410,7 +410,7 @@ func TestARefusedOrUnofferedRequestLeavesNothingOpen(t *testing.T) {
 	h := connectApprovals(t, as)
 	res := fileCall(t, h.handleApprovalRequest, map[string]any{"connection": testConn, "approver": "steffen",
 		"text": "x"})
-	if !res.IsError || !strings.Contains(textOf(res), "has not allowed this conversation") {
+	if !res.IsError || !strings.Contains(textOf(res), "has not allowed this agent") {
 		t.Fatalf("refusal: %s", textOf(res))
 	}
 	res = fileCall(t, h.handleApprovalRequest, map[string]any{"connection": testConn, "approver": "nobody",

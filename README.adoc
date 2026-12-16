@@ -524,6 +524,8 @@ That happens only after this client has verified the phone's Ed25519 signature
 against the approver's key file in `~/.config/mcp-hub/approvers/<approver>.keys`.
 `choices` offers the agent's own answers as buttons (1 to 8, default yes and no);
 the person may add a comment to any of them, and it comes back with the answer.
+On an agent connection the agent asks as itself, on the agent connection;
+`connection` may name the agent or any of its conversations.
 
 |`hub_approval_withdraw(connection, requestId)`
 |Take back an open approval request.

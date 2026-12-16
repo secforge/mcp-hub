@@ -57,6 +57,12 @@ type Server struct {
 	OnStart func(wire.StartConversation) any
 	// OnStartGroup answers a "startGroup" as OnStart answers its 1:1.
 	OnStartGroup func(wire.StartGroup) any
+	// AfterAssignments are frames sent on every connect right after
+	// "assignments", as a server re-sends undelivered approval answers.
+	AfterAssignments []any
+	// OnApproval answers a top-level approval frame: every frame it
+	// returns is sent back top-level, in order.
+	OnApproval func(typ wire.Type, raw []byte) []any
 	// OnFrame answers an inner frame: the frame it returns is sent back
 	// wrapped for that conversation, and nil sends nothing.
 	OnFrame func(Frame) any
@@ -175,6 +181,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.write(ws, wire.AgentJoined{Type: wire.TypeAgentJoined, AgentID: wire.OpaqueID(agentID), Name: "test agent",
 		ServerVersion: wire.ProtocolVersion, Features: agentFeatures})
 	s.write(ws, wire.Assignments{Type: wire.TypeAssignments, Items: items})
+	s.mu.Lock()
+	after := s.AfterAssignments
+	s.mu.Unlock()
+	for _, f := range after {
+		s.write(ws, f)
+	}
 	if every := s.PingEvery; every > 0 {
 		go func() {
 			for {
@@ -295,7 +307,13 @@ func (s *Server) handle(ws *websocket.Conn, raw []byte) {
 	default:
 		s.mu.Lock()
 		s.controls = append(s.controls, raw)
+		answer := s.OnApproval
 		s.mu.Unlock()
+		if typ := wire.FrameType(raw); answer != nil && strings.HasPrefix(string(typ), "approval") {
+			for _, reply := range answer(typ, raw) {
+				s.write(ws, reply)
+			}
+		}
 	}
 	s.notify()
 }
