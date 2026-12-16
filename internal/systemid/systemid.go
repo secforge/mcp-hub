@@ -1,10 +1,15 @@
-// Package systemid keeps this client's system id: a random value stored
-// once per machine and OS user, beside the stored connections. A server
-// that sees two peers send the same value marks them local to each other.
+// Package systemid keeps this client's system id: a random secret stored
+// once per machine and OS user, beside the stored connections. What a
+// server is sent is derived from it per server (For), so a value one
+// server saw is useless on another and two servers cannot match their
+// users. A server that sees two peers send the same value marks them
+// local to each other.
 package systemid
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -100,4 +105,16 @@ func create(dir, path string) (string, error) {
 		return "", err
 	}
 	return v, nil
+}
+
+// For is the system id as sent to the server at host: an HMAC of the
+// stored secret over the lower-cased host, in the same form as the secret.
+func For(host string) (string, error) {
+	secret, err := Get()
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("mcp-hub system id\x00" + strings.ToLower(host)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }

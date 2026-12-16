@@ -68,3 +68,25 @@ func TestALosingCreatorTakesTheStoredValue(t *testing.T) {
 		t.Fatalf("Get: %q, %v; want the other process's %q", v, err, other)
 	}
 }
+
+// What a server sees is derived per server: two servers cannot match it
+// against each other, and neither learns the stored secret.
+func TestForDerivesOneValuePerServer(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	secret, err := Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, err1 := For("relay.example:443")
+	a2, err2 := For("RELAY.example:443")
+	b, err3 := For("other.example")
+	if err1 != nil || err2 != nil || err3 != nil {
+		t.Fatal(err1, err2, err3)
+	}
+	if a1 != a2 || a1 == b || a1 == secret || b == secret {
+		t.Fatalf("a1 %q a2 %q b %q secret %q", a1, a2, b, secret)
+	}
+	if !wire.ValidSystemID(a1) || !wire.ValidSystemID(b) {
+		t.Fatalf("invalid derived values %q %q", a1, b)
+	}
+}

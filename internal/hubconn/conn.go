@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -1107,8 +1108,10 @@ func DialAny(link string, opts DialOptions) (*Conn, *Agent, error) {
 	}
 	// Without a stored system id the connect goes ahead unmarked: this
 	// peer is then local to nobody, which only costs file links.
-	if id, err := systemid.Get(); err == nil {
-		header.Set(wire.SystemIDHeader, id)
+	if u, err := url.Parse(target); err == nil {
+		if id, err := systemid.For(u.Host); err == nil {
+			header.Set(wire.SystemIDHeader, id)
+		}
 	}
 
 	// Which kind of endpoint answered — one conversation or an agent

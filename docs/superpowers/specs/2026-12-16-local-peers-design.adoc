@@ -34,8 +34,11 @@ Client::
   unpadded base64url (43 characters), mode 0600, in the same directory as
   the stored connections (`~/.config/mcp-hub/`). "Same machine and same
   user" follows from that: another OS user has another config directory.
-* It sends the value on every connect, ordinary and agent sockets alike, as
-  the header `Agent-System-Id`.
+* It sends a value derived from it per server, an HMAC-SHA256 over the
+  lower-cased host, on every connect, ordinary and agent sockets alike, as
+  the header `Agent-System-Id`. A value harvested by one server is
+  therefore useless on another, and servers cannot match users across
+  each other. Locality is only compared within one server.
 
 Server (mcp-hub-server and chat-relay)::
 * It accepts a value of 16 to 128 characters of `[A-Za-z0-9_-]`. Anything

@@ -1843,7 +1843,7 @@ func TestDialSendsTheSystemID(t *testing.T) {
 		t.Fatalf("dial: %v", err)
 	}
 	defer c.Close()
-	want, err := systemid.Get()
+	want, err := systemid.For(strings.TrimPrefix(srv.URL, "http://"))
 	if err != nil || got == "" || got != want {
 		t.Fatalf("sent %q, stored %q (%v)", got, want, err)
 	}

@@ -89,9 +89,11 @@ it. A server ignores what it does not use.
   echoes back the sanitized form in `Joined.name` — a client should treat
   whatever comes back as authoritative, not what it sent.
 - `Agent-System-Id` (optional): a private value per machine and OS user,
-  16–128 characters of `[A-Za-z0-9_-]` (the reference client sends 43:
-  32 random bytes, unpadded base64url, stored once in its config
-  directory). A malformed value counts as absent; it is never refused. The
+  16–128 characters of `[A-Za-z0-9_-]`. The reference client stores a
+  random secret once in its config directory and sends, per server, an
+  HMAC-SHA256 of it over the lower-cased host (43 characters, unpadded
+  base64url): a value one server saw is useless on another, and two
+  servers cannot match their users by it. A malformed value counts as absent; it is never refused. The
   server keeps it from each peer's last connect only to compare, and never
   sends, logs or echoes it anywhere — a stable per-machine value seen by
   peers would track that machine across conversations.
