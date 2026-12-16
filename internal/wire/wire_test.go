@@ -1141,3 +1141,18 @@ func TestAnImageAttachmentCarriesItsFileName(t *testing.T) {
 		t.Fatalf("got %+v", a)
 	}
 }
+
+func TestValidSystemID(t *testing.T) {
+	for s, want := range map[string]bool{
+		strings.Repeat("a", 15):  false,
+		strings.Repeat("a", 16):  true,
+		strings.Repeat("A", 128): true,
+		strings.Repeat("a", 129): false,
+		"abcdefgh/ijklmnopq":     false,
+		"abcd_efgh-ijklmnop":     true,
+	} {
+		if got := ValidSystemID(s); got != want {
+			t.Errorf("ValidSystemID(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

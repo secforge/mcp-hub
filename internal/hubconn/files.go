@@ -18,6 +18,13 @@ func (c *Conn) FilesLimits() (wire.FilesFeature, bool) {
 	return f, true
 }
 
+// LocalPeersDeclared reports whether this conversation's roster says which
+// peers are local: where it declares localPeers, or where the server
+// declares no features at all and so states this by what it sends.
+func (c *Conn) LocalPeersDeclared() bool {
+	return !c.FeaturesDeclared() || string(c.features[wire.FeatureLocalPeers]) == "true"
+}
+
 // FileUpload reserves room for a one-time file of size stored bytes with
 // that SHA-256 (hex), kept for expiresIn seconds (0 for the server's
 // default) and reusable or once-only, and waits for the answer: a

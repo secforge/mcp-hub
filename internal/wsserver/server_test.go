@@ -1,6 +1,7 @@
 package wsserver
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -668,5 +669,101 @@ func decodeJSON(t *testing.T, raw []byte, v any) {
 	t.Helper()
 	if err := jsonUnmarshal(raw, v); err != nil {
 		t.Fatalf("unmarshal: %v", err)
+	}
+}
+
+func dialWithSystemID(t *testing.T, base, sessionID, systemID string) *websocket.Conn {
+	t.Helper()
+	c, _, err := websocket.DefaultDialer.Dial(base+"/"+sessionID, http.Header{wire.SystemIDHeader: {systemID}})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	return c
+}
+
+// readUntilRoster returns the raw frames up to and including the next
+// roster that names want members.
+func readUntilRoster(t *testing.T, c *websocket.Conn, want int) (frames [][]byte, roster wire.Roster) {
+	t.Helper()
+	for i := 0; i < 10; i++ {
+		typ, raw := readTyped(t, c)
+		frames = append(frames, raw)
+		if typ == wire.TypeRoster {
+			roster = wire.Roster{}
+			if err := json.Unmarshal(raw, &roster); err != nil {
+				t.Fatal(err)
+			}
+			if len(roster.Members) == want {
+				return frames, roster
+			}
+		}
+	}
+	t.Fatal("no roster arrived")
+	return nil, wire.Roster{}
+}
+
+func TestTheSystemIDNeverLeavesTheServer(t *testing.T) {
+	t.Setenv("MCP_HUB_LOG_DIR", t.TempDir())
+	srv := httptest.NewServer(NewHandler())
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	sessionID := "550e8400-e29b-41d4-a716-446655440000"
+	value := "SameMachineSameUser_0123456789"
+
+	a := dialWithSystemID(t, url, sessionID, value)
+	defer a.Close()
+	aFrames, _ := readUntilRoster(t, a, 1)
+	b := dialWithSystemID(t, url, sessionID, value)
+	defer b.Close()
+	bFrames, bRoster := readUntilRoster(t, b, 2)
+	more, aRoster := readUntilRoster(t, a, 2)
+	aFrames = append(aFrames, more...)
+
+	for _, f := range append(aFrames, bFrames...) {
+		if strings.Contains(string(f), value) {
+			t.Fatalf("a frame carries the system id: %s", f)
+		}
+	}
+	var joined wire.Joined
+	json.Unmarshal(aFrames[0], &joined)
+	if joined.Features != nil {
+		t.Fatalf("joined declares features, which would make every undeclared one refused: %s", aFrames[0])
+	}
+	for _, tc := range []struct {
+		r    wire.Roster
+		self string
+	}{{aRoster, joined.PeerID}, {bRoster, ""}} {
+		local := 0
+		for _, m := range tc.r.Members {
+			if m.Local {
+				local++
+				if m.PeerID == tc.self {
+					t.Fatalf("the receiver is marked local to itself: %+v", tc.r)
+				}
+			}
+		}
+		if local != 1 {
+			t.Fatalf("want exactly the other peer local, got %+v", tc.r)
+		}
+	}
+}
+
+func TestAMalformedSystemIDCountsAsAbsent(t *testing.T) {
+	t.Setenv("MCP_HUB_LOG_DIR", t.TempDir())
+	srv := httptest.NewServer(NewHandler())
+	defer srv.Close()
+	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	sessionID := "550e8400-e29b-41d4-a716-446655440000"
+
+	a := dialWithSystemID(t, url, sessionID, "short")
+	defer a.Close()
+	readUntilRoster(t, a, 1)
+	b := dialWithSystemID(t, url, sessionID, "short")
+	defer b.Close()
+	_, r := readUntilRoster(t, b, 2)
+	for _, m := range r.Members {
+		if m.Local {
+			t.Fatalf("a malformed value made a peer local: %+v", r)
+		}
 	}
 }

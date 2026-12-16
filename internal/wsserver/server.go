@@ -118,6 +118,12 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid agePublicKey", http.StatusBadRequest)
 		return
 	}
+	// A malformed system id counts as absent: the peer is then local to
+	// nobody, which costs file links and nothing else.
+	systemID := r.Header.Get(wire.SystemIDHeader)
+	if !wire.ValidSystemID(systemID) {
+		systemID = ""
+	}
 	reconnectSecret := r.URL.Query().Get("reconnectSecret")
 	// Runes, as the constant says. len() counts BYTES, so a secret in
 	// German or CJK was refused at roughly a third of the documented
@@ -132,10 +138,10 @@ func (h *Handler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	h.serve(conn, sessionID, name, agePublicKey, reconnectSecret)
+	h.serve(conn, sessionID, name, agePublicKey, systemID, reconnectSecret)
 }
 
-func (h *Handler) serve(conn *websocket.Conn, sessionID, name, agePublicKey, reconnectSecret string) {
+func (h *Handler) serve(conn *websocket.Conn, sessionID, name, agePublicKey, systemID, reconnectSecret string) {
 	defer conn.Close()
 
 	// Snapshot once, synchronously, before pingLoop is spawned — tests
@@ -161,7 +167,7 @@ func (h *Handler) serve(conn *websocket.Conn, sessionID, name, agePublicKey, rec
 	_, reused := session.Join(reconnectSecret,
 		func(id string) hubsession.Peer {
 			peerID = id
-			p = &peer{id: id, conn: conn, done: done, name: name, agePublicKey: agePublicKey,
+			p = &peer{id: id, conn: conn, done: done, name: name, agePublicKey: agePublicKey, systemID: systemID,
 				pingPeriod: snapPingPeriod, writeWait: snapWriteWait,
 				out:      make(chan any, outboundQueue),
 				closing:  make(chan closeRequest, 1),
@@ -264,6 +270,7 @@ type peer struct {
 	done         chan struct{}
 	name         string
 	agePublicKey string
+	systemID     string
 	pingPeriod   time.Duration
 	writeWait    time.Duration
 	// out carries everything this peer is sent to the single goroutine
@@ -288,6 +295,7 @@ type peer struct {
 func (p *peer) ID() string           { return p.id }
 func (p *peer) Name() string         { return p.name }
 func (p *peer) AgePublicKey() string { return p.agePublicKey }
+func (p *peer) SystemID() string     { return p.systemID }
 
 // Deliver hands an event to this peer's writer goroutine and returns
 // immediately. It never touches the network, so a caller holding a

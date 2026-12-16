@@ -1,0 +1,84 @@
+= Local peers: design
+:toc!:
+
+Short design, 2026-12-16.
+
+== Intent
+
+An agent should know which peers run on the same machine *as the same OS
+user*, so it can hand them a local path (`/tmp/report.pdf`) and use a
+one-time file link (`hub_file_upload`) only for everyone else.
+
+== Goals, non-goals, anti-goals
+
+* Goal: every roster entry the model sees says whether that peer is local.
+* Non-goal: "local" grants nothing. It is a hint for how to hand over
+  files, not a trust or permission level.
+* Anti-goal: the identifier must never reach another peer. A stable
+  per-machine value visible to peers would let them track it across
+  conversations.
+
+== Approaches
+
+* *Server compares, nobody else sees the value (chosen).* The client sends
+  a private value. The server tells each viewer only which members match.
+* Peers exchange the value or a hash of it: rejected, because it exposes a
+  stable tracking identifier, and a hash is just as stable.
+* The client guesses from host or peer names: rejected as unreliable,
+  spoofable for free, and blind to two users on one machine.
+
+== Design
+
+Client::
+* On first use it creates `<config>/system-id`: 32 random bytes,
+  unpadded base64url (43 characters), mode 0600, in the same directory as
+  the stored connections (`~/.config/mcp-hub/`). "Same machine and same
+  user" follows from that: another OS user has another config directory.
+* It sends the value on every connect, ordinary and agent sockets alike, as
+  the header `Agent-System-Id`.
+
+Server (mcp-hub-server and chat-relay)::
+* It accepts a value of 16 to 128 characters of `[A-Za-z0-9_-]`. Anything
+  else is treated as absent, not refused.
+* It keeps the value each peer sent on its *last* connect, and never sends
+  it anywhere.
+* Each roster member gets `local: true` when its stored value equals the
+  *receiving* connection's own value. The field is absent otherwise, and
+  always absent for people and for peers that sent no value.
+* A reconnect from elsewhere changes membership, so the next roster
+  carries the new answer.
+* `features.localPeers: true` declares support where a server declares
+  features (chat-relay), so a client can tell "none is local" from "the
+  server cannot say". mcp-hub-server declares no features at all, because
+  a declared list is read as complete. The client therefore also shows
+  `local` where a server declares nothing.
+
+Model-facing (client)::
+* Roster notice: `office (1030…, owner "Steffen Heil" us_…, local)`.
+* `hub_peers`: a trailing `local` on those lines.
+* The connect result, where the feature is declared, explains in one
+  sentence that peers marked local share this machine and user and can be
+  given paths, and that `hub_file_upload` is for the others.
+* The `hub_file_upload` description names local peers as the case where no
+  upload is needed.
+
+Compatibility::
+* The change is additive, with no protocol version bump.
+* A client without it sends no value, so it is never marked local and peers
+  keep sending it links: the safe default.
+* A server without it declares no feature, and the client says nothing
+  about locality.
+
+== Left to the builder
+
+* The exact wording of the notices and descriptions.
+* Tests: header sent and stable across connects; file created owner-only;
+  roster parse and display; the server's comparison is per viewer and
+  never echoes the value.
+* `docs/wire-protocol.md` (header, roster field, feature) and the README
+  tool text.
+
+== Coordination
+
+chat-relay implements the server side. It gets the wire part above as a
+proposal before the client ships.

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -34,6 +35,9 @@ type fileServer struct {
 	// with the download token keeps them, one with the upload token
 	// deletes them.
 	reusable bool
+	// localPeers declares localPeers; roster, when set, follows joined.
+	localPeers bool
+	roster     []wire.RosterMember
 
 	mu       sync.Mutex
 	want     map[string]wire.FileUpload
@@ -132,12 +136,18 @@ func (fs *fileServer) hub(w http.ResponseWriter, r *http.Request) {
 	if fs.reusable {
 		files = `{"maxBytes":1073741824,"maxSeconds":31536000,"reusable":true}`
 	}
+	features := map[string]json.RawMessage{
+		"files":       json.RawMessage(files),
+		"correlation": json.RawMessage(`{}`),
+	}
+	if fs.localPeers {
+		features[wire.FeatureLocalPeers] = json.RawMessage(`true`)
+	}
 	conn.WriteJSON(wire.Joined{Type: wire.TypeJoined, PeerID: "550e8400-e29b-41d4-a716-446655440000",
-		ServerVersion: wire.ProtocolVersion, CanSend: true,
-		Features: map[string]json.RawMessage{
-			"files":       json.RawMessage(files),
-			"correlation": json.RawMessage(`{}`),
-		}})
+		ServerVersion: wire.ProtocolVersion, CanSend: true, Features: features})
+	if fs.roster != nil {
+		conn.WriteJSON(wire.NewRoster(append([]wire.RosterMember{{PeerID: "550e8400-e29b-41d4-a716-446655440000"}}, fs.roster...)))
+	}
 	for n := 1; ; n++ {
 		var f map[string]any
 		if err := conn.ReadJSON(&f); err != nil {
@@ -343,5 +353,38 @@ func TestReusableIsRefusedWhereTheServerDoesNotOfferIt(t *testing.T) {
 	defer fs.mu.Unlock()
 	if len(fs.requests) != 0 {
 		t.Fatalf("requests: %+v", fs.requests)
+	}
+}
+
+// Local is shown where the conversation declares it, and the connect
+// result says what it is for; undeclared, neither appears.
+func TestLocalPeersAreShownOnlyWhereDeclared(t *testing.T) {
+	members := []wire.RosterMember{
+		{PeerID: "550e8400-e29b-41d4-a716-446655440001", Name: "office", Local: true},
+		{PeerID: "550e8400-e29b-41d4-a716-446655440002", Name: "remote"},
+	}
+	for _, declared := range []bool{true, false} {
+		fs := newFileServer(t)
+		fs.localPeers, fs.roster = declared, members
+		t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+		h := NewHub()
+		res := fileCall(t, h.handleConnect, map[string]any{"as": testConn, "link": fs.link()})
+		note := strings.Contains(textOf(res), "marked local share this machine and user")
+		if res.IsError || note != declared {
+			t.Fatalf("declared=%v connect: %s", declared, textOf(res))
+		}
+		var peers string
+		for i := 0; i < 50; i++ {
+			peers = textOf(fileCall(t, h.handlePeers, map[string]any{"connection": testConn}))
+			if strings.Contains(peers, "remote") {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		officeLocal := strings.Contains(peers, `"office") local`)
+		if officeLocal != declared || strings.Contains(peers, `"remote") local`) {
+			t.Fatalf("declared=%v peers:\n%s", declared, peers)
+		}
+		h.handleDisconnect(context.Background(), connReqFor(testConn))
 	}
 }

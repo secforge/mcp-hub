@@ -13,13 +13,15 @@ import (
 // doesn't occur, and the delay would otherwise tax every test that calls
 // Close() — tests that specifically need to observe the grace period
 // (e.g. TestCloseWaitsForFlushGraceAfterSuccessfulWrite) override it back
-// up to a measurable value themselves.
+// up to a measurable value themselves. The config directory goes there
+// too, so the system id every dial sends is never this machine's own.
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "mcp-hub-hubconn-logs")
 	if err != nil {
 		panic(err)
 	}
 	os.Setenv("MCP_HUB_LOG_DIR", dir)
+	os.Setenv("MCP_HUB_CONNSTORE_DIR", dir)
 	closeFlushGrace = 0
 	code := m.Run()
 	os.RemoveAll(dir)

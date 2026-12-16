@@ -12,6 +12,7 @@ type fakePeer struct {
 	id           string
 	name         string
 	agePublicKey string
+	systemID     string
 	received     []any
 	closed       bool
 	closeCode    int
@@ -21,6 +22,7 @@ type fakePeer struct {
 func (f *fakePeer) ID() string           { return f.id }
 func (f *fakePeer) Name() string         { return f.name }
 func (f *fakePeer) AgePublicKey() string { return f.agePublicKey }
+func (f *fakePeer) SystemID() string     { return f.systemID }
 func (f *fakePeer) Deliver(event any)    { f.received = append(f.received, event) }
 func (f *fakePeer) Close(code int, reason string) {
 	f.closed = true
@@ -369,6 +371,7 @@ type blockingPeer struct {
 func (b *blockingPeer) ID() string           { return b.id }
 func (b *blockingPeer) Name() string         { return "" }
 func (b *blockingPeer) AgePublicKey() string { return "" }
+func (b *blockingPeer) SystemID() string     { return "" }
 func (b *blockingPeer) Deliver(event any) {
 	b.received = append(b.received, event)
 	b.startedOne.Do(func() { close(b.started) })
@@ -666,5 +669,89 @@ func TestAnEmptySessionIsStillRemoved(t *testing.T) {
 	m.Remove("ordinary")
 	if again := m.GetOrCreate("ordinary"); again == s {
 		t.Fatal("expected an empty session with nobody arriving to be removed")
+	}
+}
+
+func joinWithSystemID(s *Session, systemID, reconnectSecret string) *fakePeer {
+	var fp *fakePeer
+	s.Join(reconnectSecret, func(id string) Peer {
+		fp = &fakePeer{id: id, systemID: systemID}
+		return fp
+	}, nil)
+	return fp
+}
+
+// lastLocal is who the peer's newest roster marks local.
+func lastLocal(t *testing.T, p *fakePeer) map[string]bool {
+	t.Helper()
+	for i := len(p.received) - 1; i >= 0; i-- {
+		if r, ok := p.received[i].(wire.Roster); ok {
+			local := map[string]bool{}
+			for _, m := range r.Members {
+				if m.Local {
+					local[m.PeerID] = true
+				}
+			}
+			return local
+		}
+	}
+	t.Fatalf("%s received no roster", p.id)
+	return nil
+}
+
+// Local is per viewer: a member matching the receiver's system id, never
+// the receiver itself, never one that sent none.
+func TestRosterMarksPeersWithTheSameSystemIDLocal(t *testing.T) {
+	s := NewManager().GetOrCreate("session-1")
+	x, y := "xxxxxxxxxxxxxxxxxxxx", "yyyyyyyyyyyyyyyyyyyy"
+	a := joinWithSystemID(s, x, "")
+	b := joinWithSystemID(s, x, "")
+	c := joinWithSystemID(s, y, "")
+	d := joinWithSystemID(s, "", "")
+	if got := lastLocal(t, a); len(got) != 1 || !got[b.ID()] {
+		t.Fatalf("a sees local %v, want only b", got)
+	}
+	if got := lastLocal(t, c); len(got) != 0 {
+		t.Fatalf("c sees local %v, want none", got)
+	}
+	if got := lastLocal(t, d); len(got) != 0 {
+		t.Fatalf("d sees local %v, want none", got)
+	}
+}
+
+func TestAPeerThatReconnectsWithoutAValueIsNoLongerLocal(t *testing.T) {
+	s := NewManager().GetOrCreate("session-1")
+	x := "xxxxxxxxxxxxxxxxxxxx"
+	a := joinWithSystemID(s, x, "")
+	b := joinWithSystemID(s, x, "secret-b")
+	if !lastLocal(t, a)[b.ID()] {
+		t.Fatal("b should be local to a")
+	}
+	s.Leave(b)
+	b2 := joinWithSystemID(s, "", "secret-b")
+	if b2.ID() != b.ID() {
+		t.Fatalf("b came back as %s, not %s", b2.ID(), b.ID())
+	}
+	if lastLocal(t, a)[b.ID()] {
+		t.Fatal("b reconnected without a value and is still local to a")
+	}
+}
+
+// A reconnect that takes over a still-live connection changes what the
+// others are told about locality, though not who is present.
+func TestASupersedingReconnectUpdatesLocalForTheOthers(t *testing.T) {
+	s := NewManager().GetOrCreate("session-1")
+	x := "xxxxxxxxxxxxxxxxxxxx"
+	a := joinWithSystemID(s, x, "")
+	b := joinWithSystemID(s, "", "secret-b")
+	if lastLocal(t, a)[b.ID()] {
+		t.Fatal("b sent no value and is local to a")
+	}
+	b2 := joinWithSystemID(s, x, "secret-b")
+	if b2.ID() != b.ID() || !b.closed {
+		t.Fatalf("expected b2 to supersede b (ids %s/%s, closed %v)", b2.ID(), b.ID(), b.closed)
+	}
+	if !lastLocal(t, a)[b.ID()] {
+		t.Fatal("after b's superseding reconnect with a's value, a still does not see it local")
 	}
 }

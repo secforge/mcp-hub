@@ -2879,6 +2879,10 @@ func actionsNote(conn *hubconn.Conn) string {
 				"file expires; hub_file_revoke deletes it early."
 		}
 	}
+	if conn.LocalPeersDeclared() {
+		note += "\nLocal peers: peers marked local share this machine and user — give them " +
+			"file paths directly; use hub_file_upload only for the others."
+	}
 	if _, ok := conn.ApprovalsLimits(); ok {
 		note += "\nApprovals: hub_approval_request asks a person for a signed approval on their " +
 			"phone; the verified answer arrives later as a delivered message."
@@ -5770,6 +5774,9 @@ func (h *Hub) handlePeers(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		}
 		if o := hubconn.OwnerText(p.Owner); o != "" {
 			line += " " + o
+		}
+		if p.Local {
+			line += " local"
 		}
 		if p.AgePublicKey != "" {
 			line += " agePublicKey=" + p.AgePublicKey

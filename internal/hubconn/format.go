@@ -835,6 +835,9 @@ func rosterName(p PeerInfo) string {
 	if o := OwnerText(p.Owner); o != "" {
 		id += ", " + o
 	}
+	if p.Local {
+		id += ", local"
+	}
 	if name := clean(p.Name); name != "" {
 		return fmt.Sprintf("%s (%s)", name, id)
 	}

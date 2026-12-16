@@ -24,6 +24,7 @@ import (
 	"github.com/secforge/mcp-hub/internal/agekey"
 	"github.com/secforge/mcp-hub/internal/hubenc"
 	"github.com/secforge/mcp-hub/internal/sanitize"
+	"github.com/secforge/mcp-hub/internal/systemid"
 	"github.com/secforge/mcp-hub/internal/version"
 	"github.com/secforge/mcp-hub/internal/wire"
 )
@@ -353,6 +354,9 @@ type PeerInfo struct {
 	AgePublicKey string
 	// Owner is the person an agent peer belongs to, where the server says.
 	Owner *wire.Owner
+	// Local says the peer runs on this machine as this OS user, where the
+	// conversation declares localPeers.
+	Local bool
 }
 
 // transport is what a Conn reads and writes: a websocket of its own, or one
@@ -1100,6 +1104,11 @@ func DialAny(link string, opts DialOptions) (*Conn, *Agent, error) {
 	}
 	if opts.AgePublicKey != "" {
 		header.Set("Agent-Age-Public-Key", opts.AgePublicKey)
+	}
+	// Without a stored system id the connect goes ahead unmarked: this
+	// peer is then local to nobody, which only costs file links.
+	if id, err := systemid.Get(); err == nil {
+		header.Set(wire.SystemIDHeader, id)
 	}
 
 	// Which kind of endpoint answered — one conversation or an agent
@@ -2776,8 +2785,10 @@ func (c *Conn) readLoop() {
 		// counts it.
 		if ev.Kind == "roster" {
 			others := make([]PeerInfo, 0, len(ev.RosterPeers))
+			localDeclared := c.LocalPeersDeclared()
 			for _, p := range ev.RosterPeers {
 				if p.ID != c.peerID {
+					p.Local = p.Local && localDeclared
 					others = append(others, p)
 				}
 			}
@@ -3060,7 +3071,7 @@ func decodeEvent(raw []byte) (Event, bool) {
 			if !wire.IsValidID(m.PeerID) {
 				return Event{}, false
 			}
-			members = append(members, PeerInfo{ID: m.PeerID, Name: m.Name, AgePublicKey: m.AgePublicKey, Owner: m.Owner})
+			members = append(members, PeerInfo{ID: m.PeerID, Name: m.Name, AgePublicKey: m.AgePublicKey, Owner: m.Owner, Local: m.Local})
 		}
 		return Event{Kind: "roster", RosterPeers: members, RosterReadAt: r.ReadAt}, true
 	case wire.TypeSendAck:

@@ -983,6 +983,9 @@ type RosterMember struct {
 	// Owner is the person an agent member belongs to; absent for
 	// everyone else.
 	Owner *Owner `json:"owner,omitempty,case:strict"`
+	// Local says this member sent the same system id as the receiver:
+	// same machine, same OS user. Never set on the receiver itself.
+	Local bool `json:"local,omitempty,case:strict"`
 }
 
 // Owner names the person an agent belongs to. ID is opaque and stable per
@@ -2061,3 +2064,17 @@ type ApprovalClosed struct {
 	RequestID string `json:"requestId,case:strict"`
 	State     string `json:"state,case:strict"`
 }
+
+// SystemIDHeader carries the client's system id on connect: a private
+// value per machine and OS user. The server compares it between peers and
+// never passes it on.
+const SystemIDHeader = "Agent-System-Id"
+
+// FeatureLocalPeers is declared where roster members carry Local.
+const FeatureLocalPeers = "localPeers"
+
+var systemIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
+// ValidSystemID reports whether s has the form a system id must have; a
+// server treats any other value as absent.
+func ValidSystemID(s string) bool { return systemIDPattern.MatchString(s) }

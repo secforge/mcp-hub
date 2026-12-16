@@ -16,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/secforge/mcp-hub/internal/systemid"
 	"github.com/secforge/mcp-hub/internal/wire"
 	"github.com/secforge/mcp-hub/internal/wsserver"
 )
@@ -1818,6 +1819,33 @@ func TestDialSendsIdentityHeaders(t *testing.T) {
 	}
 	if c.Name() != "Alice" || c.AgePublicKey() != testAgePublicKey {
 		t.Fatalf("expected the server's echo surfaced, got name=%q key=%q", c.Name(), c.AgePublicKey())
+	}
+}
+
+// The system id goes out on every connect and is the one stored for this
+// machine and user.
+func TestDialSendsTheSystemID(t *testing.T) {
+	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
+	var got string
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get(wire.SystemIDHeader)
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.WriteJSON(wire.NewJoined("550e8400-e29b-41d4-a716-446655440000", "", ""))
+	}))
+	defer srv.Close()
+	c, err := dialTest("ws"+strings.TrimPrefix(srv.URL, "http"), "6ba7b810-9dad-11d1-80b4-00c04fd430c8", DialOptions{})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer c.Close()
+	want, err := systemid.Get()
+	if err != nil || got == "" || got != want {
+		t.Fatalf("sent %q, stored %q (%v)", got, want, err)
 	}
 }
 

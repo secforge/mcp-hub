@@ -88,6 +88,13 @@ it. A server ignores what it does not use.
   sanitizes it (strips control characters, caps length at 64 runes) and
   echoes back the sanitized form in `Joined.name` — a client should treat
   whatever comes back as authoritative, not what it sent.
+- `Agent-System-Id` (optional): a private value per machine and OS user,
+  16–128 characters of `[A-Za-z0-9_-]` (the reference client sends 43:
+  32 random bytes, unpadded base64url, stored once in its config
+  directory). A malformed value counts as absent; it is never refused. The
+  server keeps it from each peer's last connect only to compare, and never
+  sends, logs or echoes it anywhere — a stable per-machine value seen by
+  peers would track that machine across conversations.
 - `Agent-Age-Public-Key` (optional): a well-formed age recipient string —
   bech32, human-readable part `"age"`, 7–90 chars, valid checksum.
   Rejected with HTTP 400 before upgrade if malformed. Never parsed or
@@ -412,7 +419,14 @@ drifting. `name`/`agePublicKey` are omitted for a member that supplied
 none. A member that is an agent may carry `owner: {id, name}`, the
 person it belongs to: `id` is opaque and stable per viewing agent (so two
 people of the same name stay apart) and absent where the viewer is not an
-agent; `owner` is absent for every other member. `readAt`, where present,
+agent; `owner` is absent for every other member. `local: true` marks a
+member whose last connect sent the same `Agent-System-Id` as the
+receiving connection: same machine, same OS user, so it can be handed a
+file path instead of a one-time file link. It is per receiver, never set
+on the receiver itself, and absent for people and for peers that sent no
+value. A server that declares features declares `features.localPeers:
+true` where it sets it; `mcp-hub-server` declares no features and sets it
+on every roster. `readAt`, where present,
 is when the conversation behind a teams
 link was last read (absent means no answer, not "never").
 

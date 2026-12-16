@@ -1,6 +1,7 @@
 package hubconn
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -787,5 +788,34 @@ func TestRosterNamesAnAgentsOwner(t *testing.T) {
 	}
 	if strings.Contains(got, "x] [hub") {
 		t.Fatalf("a member's name closed the notice: %s", got)
+	}
+}
+
+func TestRosterSaysWhichPeersAreLocal(t *testing.T) {
+	got := FormatEvent(Event{Kind: "roster", RosterPeers: []PeerInfo{
+		{ID: "550e8400-e29b-41d4-a716-446655440001", Name: "office", Owner: &wire.Owner{ID: "us_1", Name: "Ann Lee"}, Local: true},
+		{ID: "550e8400-e29b-41d4-a716-446655440002", Name: "remote"},
+	}})
+	if !strings.Contains(got, `office (550e8400-e29b-41d4-a716-446655440001, owner "Ann Lee" us_1, local)`) {
+		t.Fatalf("local missing: %s", got)
+	}
+	if !strings.Contains(got, "remote (550e8400-e29b-41d4-a716-446655440002)") {
+		t.Fatalf("a non-local peer is marked: %s", got)
+	}
+}
+
+func TestLocalPeersDeclaredFollowsTheServersFeatures(t *testing.T) {
+	cases := []struct {
+		c    *Conn
+		want bool
+	}{
+		{&Conn{}, true},
+		{&Conn{featuresDeclared: true, features: map[string]json.RawMessage{}}, false},
+		{&Conn{featuresDeclared: true, features: map[string]json.RawMessage{wire.FeatureLocalPeers: json.RawMessage(`true`)}}, true},
+	}
+	for i, tc := range cases {
+		if got := tc.c.LocalPeersDeclared(); got != tc.want {
+			t.Errorf("case %d: %v, want %v", i, got, tc.want)
+		}
 	}
 }

@@ -44,7 +44,8 @@ func fileUploadTool() mcp.Tool {
 			"With reusable: true, where the server offers it, the link instead works for any number "+
 			"of downloads until the file's storage time ends — for one file several agents need. "+
 			"Whoever reads the link can then download it as often as they like until then; "+
-			"hub_file_revoke deletes it early"),
+			"hub_file_revoke deletes it early.\n"+
+			"Not needed for a peer marked local (same machine and user): give it the path instead"),
 		connectionParam(),
 		mcp.WithString("path", mcp.Required(), mcp.Description(
 			"The local file to upload")),

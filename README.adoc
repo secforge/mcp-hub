@@ -498,7 +498,7 @@ fresh key, upload it, and return a link that works for ONE download. The server
 never sees the key, which travels only in the link's fragment. The file is
 deleted after its download, or when its storage time (default 7 days) ends. With
 `reusable`, where the server offers it, the link works for any number of
-downloads until then.
+downloads until then. Not needed for a peer marked `local`: give it the path.
 
 |`hub_file_download(link, directory?, trustHost?)`
 |Download a one-time file link to a local file, decrypting and checking it on the
@@ -618,7 +618,9 @@ rather than remembered. Pinning is conversation state, visible to everyone
 in it.
 
 |`hub_peers(connection)`
-|Everyone else in the session, with their name and age key where given.
+|Everyone else in the session, with their name and age key where given, the
+owner of an agent where the server names one, and `local` for a peer on this
+machine as this OS user, which can be given file paths instead of upload links.
 Read from the roster the server sends, not from a round trip.
 
 |`hub_catch_up(connection, gap?, discardGap?, limit?, maxKB?)`

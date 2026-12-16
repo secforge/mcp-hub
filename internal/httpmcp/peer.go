@@ -77,6 +77,10 @@ func (p *httpPeer) ID() string           { return p.id }
 func (p *httpPeer) Name() string         { return p.name }
 func (p *httpPeer) AgePublicKey() string { return p.agePublicKey }
 
+// SystemID is empty: this transport carries no system id, so its peers
+// are local to nobody.
+func (p *httpPeer) SystemID() string { return "" }
+
 // Deliver implements hubsession.Peer. event is always one of the wire.*
 // values Session.Join/Leave/Broadcast/DeliverTo already construct for the
 // websocket path (wire.PeerEvent, wire.RosterComplete, wire.Msg,

@@ -21,6 +21,9 @@ type Peer interface {
 	// catch-up) receive about it.
 	Name() string
 	AgePublicKey() string
+	// SystemID is the system id this peer sent on connect, already
+	// validated; empty when it sent none. It is compared, never sent.
+	SystemID() string
 	// Close forcibly disconnects this peer — used by Join when a new
 	// connection presents a reconnectSecret that maps to this peer's
 	// identity while it's still live (see Join, SupersededCloseCode): the
@@ -155,24 +158,31 @@ func (s *Session) Join(reconnectSecret string, makePeer func(peerID string) Peer
 	// The membership changed, so everyone gets the new membership — the
 	// newcomer included, and by the same statement rather than a
 	// different one. A supersede changed which connection holds an
-	// identity, not who is present, so it re-sends nothing to anyone
-	// else.
-	roster := wire.NewRoster(s.membersLocked())
-	p.Deliver(roster)
-	if supersede == nil {
-		s.broadcastExceptLocked(peerID, roster)
+	// identity, not who is present, so it re-sends to the others only
+	// when that changes their view of it (see below).
+	p.Deliver(wire.NewRoster(s.membersForLocked(p)))
+	// A supersede keeps who is present, but a new system id changes who
+	// is local to whom, and only a roster says so.
+	if supersede == nil || supersede.SystemID() != p.SystemID() {
+		for id, other := range s.peers {
+			if id != peerID {
+				other.Deliver(wire.NewRoster(s.membersForLocked(other)))
+			}
+		}
 	}
 	return p, reused
 }
 
-// membersLocked is the session's membership as the wire states it —
-// everyone present, including whoever is about to receive it. Called with
-// s.mu already held.
-func (s *Session) membersLocked() []wire.RosterMember {
+// membersForLocked is the session's membership as the wire states it to
+// viewer — everyone present, including viewer, with Local on the others
+// that sent viewer's own system id. Called with s.mu already held.
+func (s *Session) membersForLocked(viewer Peer) []wire.RosterMember {
+	own := viewer.SystemID()
 	members := make([]wire.RosterMember, 0, len(s.peers))
 	for _, p := range s.peers {
 		members = append(members, wire.RosterMember{
-			PeerID: p.ID(), Name: p.Name(), AgePublicKey: p.AgePublicKey()})
+			PeerID: p.ID(), Name: p.Name(), AgePublicKey: p.AgePublicKey(),
+			Local: own != "" && p.ID() != viewer.ID() && p.SystemID() == own})
 	}
 	sort.Slice(members, func(i, j int) bool { return members[i].PeerID < members[j].PeerID })
 	return members
@@ -186,9 +196,10 @@ func (s *Session) membersLocked() []wire.RosterMember {
 // the list is what is true now rather than a delta about what changed.
 func (s *Session) broadcastRoster() {
 	s.mu.Lock()
-	roster := wire.NewRoster(s.membersLocked())
-	s.mu.Unlock()
-	s.broadcastExcept("", roster)
+	defer s.mu.Unlock()
+	for _, p := range s.peers {
+		p.Deliver(wire.NewRoster(s.membersForLocked(p)))
+	}
 }
 
 // resolvePeerIDLocked returns the peerID a joining connection should use,
