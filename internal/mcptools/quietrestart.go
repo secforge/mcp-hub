@@ -305,10 +305,12 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 		s.restartAct(fmt.Sprintf("It was down for more than %s, so what arrived meanwhile was not "+
 			"walked by itself: call hub_catch_up when you are ready to read it.", autoCatchUpMaxDown))
 		return
-	case conn.BehindStated() && conn.Behind() > autoCatchUpMaxMessages:
-		s.restartAct(fmt.Sprintf("%d messages arrived meanwhile, more than the %d walked by "+
+	}
+	msgs, msgsOK := conn.BehindMessages()
+	if conn.BehindStated() && s.walkCount(conn.Behind(), msgs, msgsOK) > autoCatchUpMaxMessages {
+		s.restartAct(fmt.Sprintf("%s arrived meanwhile, more than the %d walked by "+
 			"themselves: call hub_catch_up when you are ready to read them.",
-			conn.Behind(), autoCatchUpMaxMessages))
+			s.backlogText(conn.Behind(), msgs, msgsOK), autoCatchUpMaxMessages))
 		return
 	}
 	go func() {

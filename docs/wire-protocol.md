@@ -1135,7 +1135,8 @@ delivered to another.
 **Control frames** (unwrapped). Server → client: `assigned {item}`,
 `changed {item}`, `revoked {conv, reason}`, `closed {conv, code, reason,
 reopen}` (today's close codes; `reopen` accompanies `changed`), `activity
-{conv, behind}` for a conversation that is not open. Client → server:
+{conv, behind, behindMessages?}` for a conversation that is not open
+(`behindMessages` as on `joined`). Client → server:
 `open {conv}`, answered by that conversation's wrapped `joined`, and `close
 {conv}`. Nothing is sent inside a conversation before its `joined`
 (`not_open`).

@@ -154,6 +154,9 @@ type Activity struct {
 	Type   Type   `json:"type,case:strict"`
 	Conv   string `json:"conv,case:strict"`
 	Behind int    `json:"behind,omitempty,case:strict"`
+	// BehindMessages is how many of Behind's entries are messages, as on
+	// Joined.
+	BehindMessages *int `json:"behindMessages,omitempty,case:strict"`
 }
 
 // ConvFrame wraps one conversation's frame.

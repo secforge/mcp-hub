@@ -656,8 +656,50 @@ func TestHubConfirmSurfacesBehindFromServerReply(t *testing.T) {
 	if err != nil || res.IsError {
 		t.Fatalf("hub_confirm failed: err=%v result=%+v", err, res)
 	}
-	if !strings.Contains(textOf(res), "5 message(s) remain") {
+	if !strings.Contains(textOf(res), "up to 5 message(s) remain") {
 		t.Fatalf("expected the behind count in the result, got: %s", textOf(res))
+	}
+}
+
+// The server counts joins and leaves as entries; where it counts the
+// messages apart, only those are named as remaining.
+func TestHubConfirmNamesOnlyTheMessagesThatRemain(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.WriteJSON(wire.NewJoined("550e8400-e29b-41d4-a716-446655440000", "", ""))
+		var raw json.RawMessage
+		if err := conn.ReadJSON(&raw); err != nil {
+			return
+		}
+		behind, msgs := 1974, 3
+		conn.WriteJSON(wire.Ack{Type: wire.TypeAck, AckCursor: "cursor-confirmed", OK: wire.OK(true), Behind: &behind, BehindMessages: &msgs})
+		time.Sleep(2 * time.Second)
+	}))
+	t.Cleanup(srv.Close)
+	link := "ws" + strings.TrimPrefix(srv.URL, "http") + "/relay/join?c=abc-" + uniqueConvID() + "#the-link-secret"
+	ctx := context.Background()
+
+	hub := NewHub()
+	connReq := mcp.CallToolRequest{}
+	connReq.Params.Arguments = map[string]any{"as": testConn, "link": link}
+	if res, err := hub.handleConnect(ctx, connReq); err != nil || res.IsError {
+		t.Fatalf("connect failed: err=%v result=%+v", err, res)
+	}
+	defer hub.handleDisconnect(ctx, connReqFor(testConn))
+
+	confirmReq := mcp.CallToolRequest{}
+	confirmReq.Params.Arguments = map[string]any{"connection": testConn, "cursor": "cursor-confirmed"}
+	res, err := hub.handleConfirmReceived(ctx, confirmReq)
+	if err != nil || res.IsError {
+		t.Fatalf("hub_confirm failed: err=%v result=%+v", err, res)
+	}
+	if !strings.Contains(textOf(res), " 3 message(s) remain") || strings.Contains(textOf(res), "1974") {
+		t.Fatalf("expected only the 3 messages as remaining, got: %s", textOf(res))
 	}
 }
 
@@ -4118,7 +4160,7 @@ func TestCatchUpMeasuresFromItsOwnCursorWhenTheServerStatedNoBacklog(t *testing.
 		t.Fatalf("the client never asked the server to measure from its stored cursor "+
 			"(it asked from %q)", measuredFrom)
 	}
-	if !strings.Contains(text, "500 messages remain") {
+	if !strings.Contains(text, "up to 500 message(s) remain") {
 		t.Errorf("the measured backlog was not reported to the reader:\n%s", text)
 	}
 	if !strings.Contains(text, "gap: true") {
@@ -4231,7 +4273,7 @@ func TestASeekDoesNotClaimSilenceFromAServerThatSpoke(t *testing.T) {
 	if strings.Contains(text, "reported nothing") {
 		t.Errorf("the prose claims silence from a server that reported 333:\n%s", text)
 	}
-	if !strings.Contains(text, "333 behind") || !strings.Contains(text, "335 messages") {
+	if !strings.Contains(text, "up to 333 message(s) behind") || !strings.Contains(text, "up to 335 message(s)") {
 		t.Errorf("the prose does not state both counts and which position each is from:\n%s", text)
 	}
 }

@@ -622,18 +622,20 @@ func appendCatchUpGap(id connstore.Target, g connstore.GapState) {
 
 // decisionNote renders where this catch-up started and what it chose. See
 // its call site for why this belongs in the result rather than a log.
-func decisionNote(cursor, project string, conn *hubconn.Conn, measured int, branch string) string {
+func (s *session) decisionNote(cursor, project string, conn *hubconn.Conn, measured int, branch string) string {
 	from := "no stored position"
 	if cursor != "" {
 		from = "stored position " + cursor
 	}
 	stated := "the server stated no backlog"
 	if conn.BehindStated() {
-		stated = fmt.Sprintf("the server reported %d behind", conn.Behind())
+		msgs, ok := conn.BehindMessages()
+		stated = fmt.Sprintf("the server reported %s behind", s.backlogText(conn.Behind(), msgs, ok))
 	}
 	measuredNote := ""
 	if measured > 0 {
-		measuredNote = fmt.Sprintf(", measured %d after that position", measured)
+		msgs, ok := conn.MeasuredMessages()
+		measuredNote = fmt.Sprintf(", measured %s after that position", s.backlogText(measured, msgs, ok))
 	}
 	where := ""
 	if project != "" {
@@ -4584,7 +4586,7 @@ func (h *Hub) handleSend(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		if err != nil && !confirmCovered(err) {
 			return mcp.NewToolResultError(fmt.Sprintf("confirmCursor failed: %v", err)), nil
 		}
-		behindNote = formatBehindNote(behind)
+		behindNote = s.formatBehindNote(behind)
 	}
 	ev, ok, err := conn.SendAwaitingAck(text, to, attachments, req.GetString("format", ""), req.GetString("replyTo", ""), mentions)
 	if err != nil {
@@ -6237,16 +6239,16 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		why := "The server reported nothing about how far behind this session was — that count is " +
 			"kept per peer id, and this one has none yet"
 		if conn.BehindStated() {
-			why = fmt.Sprintf("The server reported %d behind, measured from the position IT has "+
+			why = fmt.Sprintf("The server reported %s behind, measured from the position IT has "+
 				"acked for this peer, which is not the position this client had stored",
-				conn.Behind())
+				s.backlogText(conn.Behind(), joinedMsgs, joinedMsgsOK))
 		}
 		seekNote = fmt.Sprintf(
-			"%s — so this client asked directly, from the position it had stored: %d messages "+
+			"%s — so this client asked directly, from the position it had stored: %s "+
 				"remain after it. Seeking to recent context (%s) rather than walking that one "+
 				"call at a time. Nothing is lost: the skipped range is recorded and "+
 				"hub_catch_up(gap: true) retrieves it.\n\n",
-			why, measuredBehind, seekAt)
+			why, s.backlogText(measuredBehind, measuredMsgs, measuredMsgsOK), seekAt)
 	// The server's own count is measured from the position IT acked for
 	// this peer, which can sit far behind what this client confirmed; a
 	// measurement from the stored cursor, when there is one, is the
@@ -6267,12 +6269,12 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		s.mu.Unlock()
 		setCatchUpGapFromAt(id, conn.BehindSince(), seekAt)
 		seekNote = fmt.Sprintf(
-			"You were %d messages behind — seeking to recent context (%s) instead of walking the "+
+			"You were %s behind — seeking to recent context (%s) instead of walking the "+
 				"whole backlog. Everything before that point is not lost, just not fetched here: "+
 				"it remains reachable from the server, this call just didn't walk through it. This "+
 				"gap (%s to %s) is now recorded and will keep being mentioned until something "+
 				"actually walks it — call hub_catch_up(gap: true) to retrieve it.\n\n",
-			conn.Behind(), seekAt, conn.BehindSince(), seekAt)
+			s.backlogText(conn.Behind(), joinedMsgs, joinedMsgsOK), seekAt, conn.BehindSince(), seekAt)
 	case cursor != "":
 		branch = "walk from the stored position"
 		anchor = wire.Anchor{Cursor: cursor}
@@ -6293,9 +6295,9 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			}
 		} else {
 			olderBefore = seekAt
-			older = fmt.Sprintf("The server counts %d unread but not from where, so nothing before "+
+			older = fmt.Sprintf("The server counts %s unread but not from where, so nothing before "+
 				"%s is recorded as skipped: hub_read(before: %q, limit: %d) reads what lies just "+
-				"before it.", conn.Behind(), seekAt, seekAt, min(conn.Behind(), 200))
+				"before it.", s.backlogText(conn.Behind(), joinedMsgs, joinedMsgsOK), seekAt, seekAt, min(conn.Behind(), 200))
 		}
 		seekNote = "No prior position recorded for this session — seeking to recent context " +
 			"instead of walking from the start. " + older + "\n\n"
@@ -6343,7 +6345,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 		// message it was being asked whether it had received.
 		buffered, _ := conn.Peek()
 		return mcp.NewToolResultText(
-			decisionNote(cursor, project, conn, measuredBehind, branch) +
+			s.decisionNote(cursor, project, conn, measuredBehind, branch) +
 				caughtUpText(buffered) + gapNote,
 		), nil
 	}
@@ -6408,7 +6410,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 				})
 			}()
 		}
-		return mcp.NewToolResultText(decisionNote(cursor, project, conn, measuredBehind, branch) +
+		return mcp.NewToolResultText(s.decisionNote(cursor, project, conn, measuredBehind, branch) +
 			seekNote +
 			"catching up — the messages are being DELIVERED to you one at a time, as live traffic " +
 			"is, rather than returned here. A closing message says when it is done and whether " +
@@ -6428,7 +6430,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			// including the ones that got nowhere: what it chose and what
 			// it chose it from is exactly what a reader needs in order to
 			// tell a timed-out seek from a timed-out walk.
-			return mcp.NewToolResultText(decisionNote(cursor, project, conn, measuredBehind, branch) +
+			return mcp.NewToolResultText(s.decisionNote(cursor, project, conn, measuredBehind, branch) +
 				seekNote +
 				"catch-up request timed out waiting for the server — call hub_catch_up again to retry"), nil
 		}
@@ -6492,7 +6494,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			if r, ok := conn.RosterDue(); ok {
 				roster = hubconn.FormatEventOn(s.name, r) + "\n\n"
 			}
-			formatted := decisionNote(cursor, project, conn, measuredBehind, branch) +
+			formatted := s.decisionNote(cursor, project, conn, measuredBehind, branch) +
 				seekNote + roster + hubconn.FormatEventOn(s.name, ev) +
 				"\n\n[hub: more may remain — call hub_catch_up again; you'll be told \"caught up\" once " +
 				"there's nothing further]"
@@ -6501,7 +6503,7 @@ func (h *Hub) handleCatchUp(ctx context.Context, req mcp.CallToolRequest) (*mcp.
 			return mcp.NewToolResultError(fmt.Sprintf("unexpected catch-up response kind %q", ev.Kind)), nil
 		}
 	}
-	return mcp.NewToolResultText(decisionNote(cursor, project, conn, measuredBehind, branch) + seekNote + fmt.Sprintf(
+	return mcp.NewToolResultText(s.decisionNote(cursor, project, conn, measuredBehind, branch) + seekNote + fmt.Sprintf(
 		"[hub: skipped %d already-seen message(s) without finding a new one — call hub_catch_up "+
 			"again to continue]", catchUpDedupSkipLimit)), nil
 }
@@ -6801,7 +6803,7 @@ func (h *Hub) handleConfirmReceived(ctx context.Context, req mcp.CallToolRequest
 				"has the receipt and this session will not re-walk it, so nothing is lost now — "+
 				"but a restart or a reconnect resumes from the older position on disk and walks "+
 				"these again. Fix the store (see the path in the warning) and confirm again%s",
-			cursor, notPersisted.err, formatBehindNote(behind),
+			cursor, notPersisted.err, s.formatBehindNote(behind),
 		)), nil
 	case err != nil:
 		// Refused, or never answered. Both leave the position where it
@@ -6813,7 +6815,7 @@ func (h *Hub) handleConfirmReceived(ctx context.Context, req mcp.CallToolRequest
 	}
 	return mcp.NewToolResultText(fmt.Sprintf(
 		"confirmed handed over up to %q — persisted; a future hub_catch_up or reconnect resumes "+
-			"from here instead of re-walking anything at or before it%s", cursor, formatBehindNote(behind),
+			"from here instead of re-walking anything at or before it%s", cursor, s.formatBehindNote(behind),
 	)), nil
 }
 
@@ -6840,7 +6842,7 @@ func (s *session) confirmLatest(conn *hubconn.Conn) *mcp.CallToolResult {
 		"everything on %q up to its newest message is marked read without being read — position "+
 			"%q, persisted. Pushes of it still waiting here are dropped. Nothing newer is affected: "+
 			"what arrives from now on is delivered as usual%s",
-		s.name, cursor, formatBehindNote(behind)))
+		s.name, cursor, s.formatBehindNote(latestBacklog(conn, behind))))
 }
 
 // formatBehindNote renders a standalone ack's reported Behind count, if
@@ -6848,14 +6850,41 @@ func (s *session) confirmLatest(conn *hubconn.Conn) *mcp.CallToolResult {
 // doc comments. nil (the common case against a server that doesn't
 // support this) renders nothing; the caller shouldn't imply a count that
 // was never actually answered.
-func formatBehindNote(behind *int) string {
-	if behind == nil {
+func (s *session) formatBehindNote(b *backlog) string {
+	if b == nil {
 		return ""
 	}
-	if *behind == 0 {
+	if b.total == 0 || (b.msgsOK && b.msgs == 0 && !s.wantsPresence()) {
 		return " — you are fully caught up from this position"
 	}
-	return fmt.Sprintf(" — %d message(s) remain after this position", *behind)
+	return fmt.Sprintf(" — %s remain after this position", s.backlogText(b.total, b.msgs, b.msgsOK))
+}
+
+// backlog is a server's count of what lies after a position: every
+// entry, and how many of them are messages where the server said.
+type backlog struct {
+	total  int
+	msgs   int
+	msgsOK bool
+}
+
+// backlogText renders a server's backlog count for the reader. The
+// server counts joins and leaves as entries too, so the total alone is
+// never presented as that many messages: where the server counted the
+// messages apart they are named apart, and where it did not the total is
+// only an upper bound on the messages a reader without joins and leaves
+// is handed.
+func (s *session) backlogText(total, msgs int, msgsOK bool) string {
+	switch {
+	case !msgsOK && s.wantsPresence():
+		return fmt.Sprintf("%d message(s) and notice(s)", total)
+	case !msgsOK:
+		return fmt.Sprintf("up to %d message(s)", total)
+	case s.wantsPresence():
+		return fmt.Sprintf("%d message(s) and %d join/leave notice(s)", msgs, total-msgs)
+	default:
+		return fmt.Sprintf("%d message(s)", msgs)
+	}
 }
 
 // readerConfirm is a confirm the reader asked for. A cursor this
@@ -6863,7 +6892,7 @@ func formatBehindNote(behind *int) string {
 // anything: a mistyped or remembered-wrong cursor would otherwise move
 // the stored position somewhere nobody read up to — backwards included —
 // and both sides would accept it, since cursors are opaque.
-func (s *session) readerConfirm(conn *hubconn.Conn, cursor string) (*int, error) {
+func (s *session) readerConfirm(conn *hubconn.Conn, cursor string) (*backlog, error) {
 	s.mu.Lock()
 	known := len(s.delivered) == 0 || s.delivered[cursor] || cursor == s.lastHandedOverCursor
 	s.mu.Unlock()
@@ -6915,7 +6944,7 @@ func confirmCovered(err error) bool {
 	return errors.As(err, &covered)
 }
 
-func (s *session) confirmCursor(conn *hubconn.Conn, cursor string) (*int, error) {
+func (s *session) confirmCursor(conn *hubconn.Conn, cursor string) (*backlog, error) {
 	// Refused only on proof: another open connection delivered this exact
 	// cursor and this one did not. Confirming it here would move THIS
 	// connection's position to a place derived from another conversation
@@ -6930,14 +6959,17 @@ func (s *session) confirmCursor(conn *hubconn.Conn, cursor string) (*int, error)
 	if err != nil {
 		return nil, err
 	}
-	// What follows the cursor and needs no reading (echoes of this
-	// connection's own sends, copies read elsewhere) is confirmed along
-	// with it, so it is not counted as remaining.
-	if behind != nil && settled > 0 {
-		left := max(*behind-settled, 0)
-		behind = &left
+	var b *backlog
+	if behind != nil {
+		b = &backlog{total: *behind}
+		b.msgs, b.msgsOK = conn.MeasuredMessages()
+		// What follows the cursor and needs no reading (echoes of this
+		// connection's own sends, copies read elsewhere) is confirmed
+		// along with it, so it is not counted as remaining.
+		b.total = max(b.total-settled, 0)
+		b.msgs = max(b.msgs-settled, 0)
 	}
-	return behind, s.adoptConfirmed(cursor)
+	return b, s.adoptConfirmed(cursor)
 }
 
 // adoptConfirmed records cursor as the position the reader has confirmed,
@@ -7060,7 +7092,7 @@ func (h *Hub) handleEdit(ctx context.Context, req mcp.CallToolRequest) (*mcp.Cal
 		if err != nil && !confirmCovered(err) {
 			return mcp.NewToolResultError(fmt.Sprintf("confirmCursor failed: %v", err)), nil
 		}
-		behindNote = formatBehindNote(behind)
+		behindNote = s.formatBehindNote(behind)
 	}
 	ev, ok, err := conn.EditMessageAwaitingAck(externalID, text, attachments, req.GetString("format", ""), req.GetString("replyTo", ""), mentions)
 	if err != nil {
@@ -7137,4 +7169,14 @@ func (h *Hub) spillDir() (string, error) {
 	markAttachmentDirOwner(dir)
 	h.spillPath = dir
 	return dir, nil
+}
+
+// latestBacklog is what remains after a confirm of everything.
+func latestBacklog(conn *hubconn.Conn, behind *int) *backlog {
+	if behind == nil {
+		return nil
+	}
+	b := &backlog{total: *behind}
+	b.msgs, b.msgsOK = conn.MeasuredMessages()
+	return b
 }

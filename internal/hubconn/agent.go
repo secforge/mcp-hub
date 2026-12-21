@@ -73,6 +73,9 @@ type AgentEvent struct {
 	Code   int
 	Reopen bool
 	Behind int
+	// BehindMessages is how many of an "activity" frame's Behind are
+	// messages, where the server said.
+	BehindMessages *int
 	// ErrCode is an "error" frame's code, such as bad_conv: the server
 	// answers a malformed handle unwrapped, so it is never mistaken for a
 	// real conversation.
@@ -273,7 +276,7 @@ func (a *Agent) readLoop() {
 			if err := json.Unmarshal(raw, &f); err != nil || f.Conv == "" {
 				continue
 			}
-			a.emit(AgentEvent{Kind: "activity", Conv: f.Conv, Behind: f.Behind})
+			a.emit(AgentEvent{Kind: "activity", Conv: f.Conv, Behind: f.Behind, BehindMessages: f.BehindMessages})
 		case wire.TypeSearchResults:
 			var f wire.SearchResults
 			if err := json.Unmarshal(raw, &f); err != nil {

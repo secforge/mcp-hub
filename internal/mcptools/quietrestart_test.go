@@ -28,7 +28,7 @@ func TestARestartThatComesBackInTimeIsNotPushed(t *testing.T) {
 // A backlog past the bound is not walked by itself: the one notice says
 // what is waiting instead.
 func TestARestartWithALargeBacklogLeavesTheCatchUpToTheReader(t *testing.T) {
-	testQuietRestart(t, 150, true, []string{"150 messages arrived meanwhile", "call hub_catch_up"})
+	testQuietRestart(t, 150, true, []string{"150 message(s) and notice(s) arrived meanwhile", "call hub_catch_up"})
 }
 
 func testQuietRestart(t *testing.T, behindAfterRestart int, pushed bool, wants []string) {

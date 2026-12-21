@@ -2539,6 +2539,12 @@ func (c *Conn) ConfirmLatest() (string, *int, error) {
 				if c.budget != nil {
 					c.budget.DropOwner(c.budgetOwner)
 				}
+				c.mu.Lock()
+				c.measuredMessages = nil
+				if ev.Behind != nil {
+					c.measuredMessages = ev.BehindMessages
+				}
+				c.mu.Unlock()
 				return "", ev.Behind, nil
 			}
 			return "", nil, errors.New("the server answered without naming the position it moved to")
@@ -2550,6 +2556,10 @@ func (c *Conn) ConfirmLatest() (string, *int, error) {
 		}
 		c.mu.Lock()
 		c.lastConsumed, c.lastAckSent, c.lastConfirmed = ev.Cursor, ev.Cursor, ev.Cursor
+		c.measuredMessages = nil
+		if ev.Behind != nil {
+			c.measuredMessages = ev.BehindMessages
+		}
 		c.mu.Unlock()
 		if c.budget != nil {
 			c.budget.DropOwner(c.budgetOwner)

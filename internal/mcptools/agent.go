@@ -737,8 +737,9 @@ func (ag *agentSession) handleEvent(a *hubconn.Agent, ev hubconn.AgentEvent) {
 		closed := ag.userClosed[ev.Conv]
 		ag.mu.Unlock()
 		if closed {
-			ag.alert(fmt.Sprintf("Conversation %q, which you closed, has %d unread message(s). It "+
-				"stays closed until the agent connection reconnects.", it.Title, ev.Behind))
+			ag.alert(fmt.Sprintf("Conversation %q, which you closed, has new messages (%s). It "+
+				"stays closed until the agent connection reconnects.", it.Title,
+				activityUnread(ev.Behind, ev.BehindMessages, ag.presence)))
 		}
 	case "assignments":
 		listed := map[string]wire.Assignment{}
@@ -1720,4 +1721,18 @@ func (ag *agentSession) rename(s *session, to string) error {
 		return fmt.Errorf("it reopened as %q, because %q could not be used", ns.name, to)
 	}
 	return nil
+}
+
+// activityUnread renders an "activity" frame's count: the messages apart
+// where the server counted them, else the total as an upper bound, since
+// the server counts joins and leaves as entries too.
+func activityUnread(total int, msgs *int, presence bool) string {
+	switch {
+	case msgs == nil:
+		return fmt.Sprintf("up to %d unread", total)
+	case presence:
+		return fmt.Sprintf("%d unread message(s) and %d join/leave notice(s)", *msgs, total-*msgs)
+	default:
+		return fmt.Sprintf("%d unread message(s)", *msgs)
+	}
 }
