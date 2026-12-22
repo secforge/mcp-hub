@@ -928,6 +928,7 @@ func (ag *agentSession) markChildrenReconnecting(at time.Time) {
 }
 
 func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, gen int) {
+	down := time.Now()
 	for attempt := 1; ; attempt++ {
 		time.Sleep(interval)
 		ag.mu.Lock()
@@ -936,7 +937,7 @@ func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, ge
 		if cancelled {
 			return
 		}
-		done, err := ag.reconnectOnce(gen, interval, scheduled)
+		done, err := ag.reconnectOnce(gen, time.Since(down), scheduled)
 		if done {
 			return
 		}
@@ -960,8 +961,8 @@ func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, ge
 
 // reconnectOnce dials the agent again and reopens its conversations. done
 // is true when nothing further should be tried: it worked, or it cannot.
-// scheduled says the server announced a restart, which the notices name
-// as the cause.
+// waited is how long the agent has been down, and scheduled says the
+// server announced a restart; the notices name both.
 func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled bool) (done bool, err error) {
 	// The link and where it is stored are read with the attempt's
 	// generation: a fresh link taken meanwhile (relinkOpenAgent) moves
@@ -1015,6 +1016,10 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 		a.Close()
 		return true, nil
 	}
+	// Whether the drop was said, read before install clears it.
+	ag.mu.Lock()
+	told := ag.downNotified
+	ag.mu.Unlock()
 	opened, failed := ag.install(a)
 	ag.opMu.Unlock()
 	a.OnEvent(func(ev hubconn.AgentEvent) { ag.handleEvent(a, ev) })
@@ -1039,7 +1044,8 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 	if pushOnly() {
 		// Each conversation catches up by itself and says only what asks
 		// something of the reader; the agent's own reconnect is pushed
-		// only when a conversation could not be reopened.
+		// when a conversation could not be reopened, or when the reader
+		// was told it is down and so waits to hear it is back.
 		for _, s := range opened {
 			if c, _ := s.activeConn(); c != nil {
 				s.reconnectedQuietly(c, "")
@@ -1048,9 +1054,12 @@ func (ag *agentSession) reconnectOnce(gen int, waited time.Duration, scheduled b
 		quiet := fmt.Sprintf("Agent connection %q reconnected by itself %s, away %s; %d "+
 			"conversation(s) are open again, and each caught up on what arrived meanwhile.", ag.name,
 			because, waited.Round(time.Second), len(opened))
-		if len(failed) > 0 {
+		switch {
+		case len(failed) > 0:
 			ag.alert(quiet + fmt.Sprintf(" %d could not be opened; hub_list_connections says why.", len(failed)))
-		} else {
+		case told:
+			ag.alert(quiet)
+		default:
 			ag.hub.noteAutoReconnect("on agent " + ag.name + ": " + quiet)
 		}
 		return true, nil

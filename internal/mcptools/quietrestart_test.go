@@ -31,7 +31,23 @@ func TestARestartWithALargeBacklogLeavesTheCatchUpToTheReader(t *testing.T) {
 	testQuietRestart(t, 150, true, []string{"150 message(s) and notice(s) arrived meanwhile", "call hub_catch_up"})
 }
 
+// Once the drop was said, the return is pushed even when it brought
+// nothing that asks for the reader: it waits to hear the connection is back.
+func TestARestartAfterAnAnnouncedDropIsPushed(t *testing.T) {
+	prevGrace, prevMin := downGrace, downMin
+	downGrace, downMin = -990*time.Millisecond, 10*time.Millisecond
+	defer func() { downGrace, downMin = prevGrace, prevMin }()
+	testQuietRestartWith(t, 3, true, true, []string{"Nothing else arrived meanwhile"})
+}
+
 func testQuietRestart(t *testing.T, behindAfterRestart int, pushed bool, wants []string) {
+	testQuietRestartWith(t, behindAfterRestart, pushed, false, wants)
+}
+
+// testQuietRestartWith is testQuietRestart for a drop that was said
+// (downSaid) before the connection came back: that notice is delivered
+// first, and is not counted as the restart notice.
+func testQuietRestartWith(t *testing.T, behindAfterRestart int, pushed, downSaid bool, wants []string) {
 	in := newHarnessInbox(t)
 	t.Setenv("MCP_HUB_CONNSTORE_DIR", t.TempDir())
 	prevQuiet := restartQuiet
@@ -130,6 +146,12 @@ func testQuietRestart(t *testing.T, behindAfterRestart int, pushed bool, wants [
 	in.mu.Lock()
 	after := append([]string(nil), in.got[before:]...)
 	in.mu.Unlock()
+	if downSaid {
+		if len(after) == 0 || !strings.Contains(after[0], "DOWN") {
+			t.Fatalf("the drop was not said first:\n%s", strings.Join(after, "\n---\n"))
+		}
+		after = after[1:]
+	}
 	want := 0
 	if pushed {
 		want = 1

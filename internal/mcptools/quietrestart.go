@@ -278,6 +278,7 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 		s.downTimer.Stop()
 		s.downTimer = nil
 	}
+	told := s.downNotified
 	s.downNotified = false
 	s.failSaid, s.failSaidAt = "", time.Time{}
 	away := time.Since(s.downSince)
@@ -293,6 +294,11 @@ func (s *session) reconnectedQuietly(conn *hubconn.Conn, because string) {
 		lead = "Reconnected " + because + ", away " + away.Round(time.Second).String() + "."
 	}
 	s.restartLead(lead)
+	if told && lead != "" {
+		// The reader was told the connection is down and waits to hear
+		// it is back.
+		s.restartAct("")
+	}
 	s.mu.Lock()
 	id := s.catchUpID
 	s.mu.Unlock()
