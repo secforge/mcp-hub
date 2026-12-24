@@ -97,7 +97,7 @@ func Serve(ctx context.Context, cfg *Config, opts Options) error {
 	for attempt := 1; ; attempt++ {
 		began := time.Now()
 		delay := time.Duration(0)
-		agent, err := s.dialUntil(ctx)
+		agent, err := s.dial(ctx)
 		if err == nil {
 			delay, err = s.serveAgent(ctx, agent)
 			if time.Since(began) > time.Minute {
@@ -152,9 +152,22 @@ func lock(link string) (state string, unlock func(), err error) {
 	return state, func() { _ = l.Unlock() }, nil
 }
 
-// dialUntil is dial, given up when ctx ends or the last run before a
-// restart is over. A connection made after that is closed again.
-func (s *server) dialUntil(ctx context.Context) (*hubconn.Agent, error) {
+// dial connects the agent under its stored identity, which the first
+// connect makes. It gives up when ctx ends or the last run before a restart
+// is over. A connection made after that is closed again, and leaves the
+// store alone: the link may be another process's by then.
+func (s *server) dial(ctx context.Context) (*hubconn.Agent, error) {
+	stored, _, err := connstore.Get(s.target)
+	if err != nil {
+		return nil, &fatalError{fmt.Errorf("reading the connection store: %w", err)}
+	}
+	if stored.ReconnectSecret == "" {
+		stored.ReconnectSecret = uuid.NewString()
+		if err := connstore.SetReconnectSecret(s.target, stored.ReconnectSecret); err != nil {
+			return nil, &fatalError{fmt.Errorf("recording this agent's identity: %w", err)}
+		}
+	}
+
 	type result struct {
 		agent *hubconn.Agent
 		err   error
@@ -163,7 +176,7 @@ func (s *server) dialUntil(ctx context.Context) (*hubconn.Agent, error) {
 	left := make(chan struct{})
 	defer close(left)
 	go func() {
-		agent, err := s.dial(s.target)
+		agent, err := s.connect(stored)
 		select {
 		case made <- result{agent, err}:
 		case <-left:
@@ -172,34 +185,33 @@ func (s *server) dialUntil(ctx context.Context) (*hubconn.Agent, error) {
 			}
 		}
 	}()
+	var r result
 	select {
-	case r := <-made:
-		return r.agent, r.err
+	case r = <-made:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.drained:
 		return nil, ErrReplaced
 	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	if err := connstore.Upsert(s.target, connstore.Entry{
+		PeerID: r.agent.AgentID(), Name: r.agent.Name(), LocalName: "serve", ReconnectSecret: stored.ReconnectSecret,
+		LastConnectedAt: time.Now().UTC(), Agent: true,
+	}); err != nil {
+		s.log.Error("the identity could not be stored; the next start may be refused", "error", err)
+	}
+	return r.agent, nil
 }
 
-// dial connects the agent under its stored identity, which the first
-// connect makes.
-func (s *server) dial(target connstore.Target) (*hubconn.Agent, error) {
-	stored, _, err := connstore.Get(target)
-	if err != nil {
-		return nil, &fatalError{fmt.Errorf("reading the connection store: %w", err)}
-	}
-	if stored.ReconnectSecret == "" {
-		stored.ReconnectSecret = uuid.NewString()
-		if err := connstore.SetReconnectSecret(target, stored.ReconnectSecret); err != nil {
-			return nil, &fatalError{fmt.Errorf("recording this agent's identity: %w", err)}
-		}
-	}
+// connect is dial's network part.
+func (s *server) connect(stored connstore.Entry) (*hubconn.Agent, error) {
 	name := s.cfg.Name
 	if name == "" {
 		name = filepath.Base(s.cfg.Project)
 	}
-	conn, agent, err := hubconn.DialAny(target.Link, hubconn.DialOptions{
+	conn, agent, err := hubconn.DialAny(s.target.Link, hubconn.DialOptions{
 		ReconnectSecret: stored.ReconnectSecret, AgentID: stored.PeerID, Name: name,
 	})
 	if err != nil {
@@ -213,12 +225,6 @@ func (s *server) dial(target connstore.Target) (*hubconn.Agent, error) {
 	if agent == nil {
 		conn.Close()
 		return nil, &fatalError{errors.New("this is a link to one conversation; serve needs an agent link")}
-	}
-	if err := connstore.Upsert(target, connstore.Entry{
-		PeerID: agent.AgentID(), Name: agent.Name(), LocalName: "serve", ReconnectSecret: stored.ReconnectSecret,
-		LastConnectedAt: time.Now().UTC(), Agent: true,
-	}); err != nil {
-		s.log.Error("the identity could not be stored; the next start may be refused", "error", err)
 	}
 	return agent, nil
 }
@@ -562,7 +568,10 @@ func (h *handler) message(ev hubconn.Event) {
 	if ev.Own || ev.Presence != nil || ev.PeerID == hubconn.SystemPeerIDSystem {
 		return
 	}
-	id := ev.ExternalID
+	id := ""
+	if ev.ExternalID != "" {
+		id = "id " + h.conv + " " + ev.ExternalID
+	}
 	if encrypted, _ := h.conn.Encrypted(); encrypted {
 		if ev.Enc == nil || ev.Enc.Rev != 0 || strings.HasPrefix(ev.Text, "[encrypted message") {
 			// Not sealed as a new message by a participant, or not
@@ -570,8 +579,9 @@ func (h *handler) message(ev hubconn.Event) {
 			h.log.Warn("message ignored: it is not validly encrypted", "sender", ev.PeerID, "conversation", h.conv)
 			return
 		}
-		// Sealed with the message, where the server can change ExternalID.
-		id = ev.Enc.Mid
+		// Both are sealed with the message, where the server can change
+		// ExternalID and give the same session another handle.
+		id = "mid " + ev.PeerID + " " + ev.Enc.Mid
 	}
 	if statusLine.MatchString(ev.Text) {
 		return
@@ -585,7 +595,7 @@ func (h *handler) message(ev hubconn.Event) {
 	}
 	log := h.log.With("rule", m.Rule.Name, "sender", ev.PeerID, "conversation", h.conv)
 	if id != "" {
-		first, err := h.seen.add(h.conv + " " + id)
+		first, err := h.seen.add(id)
 		if err != nil {
 			log.Error("not run: it could not be recorded as handled", "error", err)
 			h.background(func() { h.reply(log, ev.PeerID, m.Rule.Name+": not run, "+err.Error(), "") })

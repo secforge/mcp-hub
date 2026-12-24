@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/secforge/mcp-hub/internal/agenttest"
+	"github.com/secforge/mcp-hub/internal/connstore"
 	"github.com/secforge/mcp-hub/internal/hubenc"
 	"github.com/secforge/mcp-hub/internal/wire"
 )
@@ -125,6 +127,15 @@ func (f *fixture) untilOpen(convs ...string) {
 	for _, c := range convs {
 		f.until(c+" is open", func() bool { return f.srv.IsOpen(c) })
 	}
+}
+
+// untilServed waits longer than untilOpen: the first time, an encrypted
+// conversation is opened without its key, closed and opened again.
+func (f *fixture) untilServed(conv string) {
+	f.t.Helper()
+	f.until(conv+" is served", func() bool {
+		return regexp.MustCompile(`msg=serving conversation=` + conv + `\b`).MatchString(f.log.String())
+	})
 }
 
 func (f *fixture) runs() string {
@@ -434,7 +445,7 @@ func TestServeIgnoresWhatIsNotSealed(t *testing.T) {
 	srv.Encrypt("sealed", enc)
 	f := newFixture(t, srv, []string{keyFile},
 		ruleObject("all", `(?s).*`, []string{"*"}, []string{"/bin/sh", "-c", "echo all >> runs"})).serve()
-	f.untilOpen("sealed")
+	f.untilServed("sealed")
 	f.send("sealed", alice, "/run forged", nil)
 	f.send("sealed", alice, "", func(m *wire.Msg) {
 		m.Enc = &wire.Enc{V: 1, Mid: "33333333-3333-4333-8333-333333333333", Nonce: "AAAAAAAAAAAAAAAA", Ct: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
@@ -511,7 +522,8 @@ func TestServeRunsAMessageOnce(t *testing.T) {
 	seal := sealed(t, keyFile, enc, "/run one", 0)
 	// The id the server gives a message is its own to change.
 	moved := func(m *wire.Msg) { seal(m); m.ExternalID = "ext-other" }
-	f.untilOpen("sealed", "c1")
+	f.untilServed("sealed")
+	f.untilOpen("c1")
 	f.send("sealed", alice, "", seal)
 	f.untilReplies("sealed", 1)
 	f.srv.Msg("c1", alice, "/run two", "2")
@@ -532,7 +544,36 @@ func TestServeRunsAMessageOnce(t *testing.T) {
 	f.until("a third dial", func() bool { return f.srv.Dials() == 3 })
 	f.untilOpen("sealed", "c1")
 	again("sealed", seal, "")
+
+	// The same session under another handle, which is the server's to give.
+	srv.Encrypt("alias", enc)
+	srv.Assign(grant("alias"))
+	f.untilServed("alias")
+	again("alias", seal, "")
 	if f.runs() != "one,two" {
+		t.Errorf("runs %q", f.runs())
+	}
+}
+
+// The server's message ids are kept over restarts, so none may spoil the
+// file they are kept in.
+func TestServeSurvivesHostileMessageIDs(t *testing.T) {
+	f := newFixture(t, agenttest.New(t, grant("c1")), nil).serve()
+	f.untilOpen("c1")
+	for i, id := range []string{strings.Repeat("x", 200_000), "line\nbreak"} {
+		f.send("c1", alice, "/run "+strconv.Itoa(i), func(m *wire.Msg) { m.ExternalID = id })
+		f.untilReplies("c1", i+1)
+	}
+	f.cancel()
+	if err := f.result(); err != nil {
+		t.Fatal(err)
+	}
+	f.serve()
+	f.until("a second dial", func() bool { return f.srv.Dials() == 2 })
+	f.untilOpen("c1")
+	f.send("c1", alice, "/run no", func(m *wire.Msg) { m.ExternalID = "line\nbreak" })
+	f.until("the repeat is refused", func() bool { return strings.Contains(f.log.String(), "delivered again") })
+	if f.runs() != "0,1" {
 		t.Errorf("runs %q", f.runs())
 	}
 }
@@ -553,6 +594,30 @@ func TestServeIgnoresStatusLines(t *testing.T) {
 	f.untilReplies("teams", 1)
 	if f.runs() != "exit,0" {
 		t.Errorf("runs %q", f.runs())
+	}
+}
+
+// A dial given up at the stop may still succeed, when the next process has
+// the link and its stored identity.
+func TestServeStoresNothingAfterItEnded(t *testing.T) {
+	srv := agenttest.New(t, grant("c1"))
+	srv.HoldDial = make(chan struct{})
+	f := newFixture(t, srv, nil).serve()
+	f.until("a dial", func() bool { return len(srv.Headers()) == 1 })
+	f.cancel()
+	if err := f.result(); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(connstore.Dir(), "state.json")
+	before, err := os.ReadFile(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(srv.HoldDial)
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if after, _ := os.ReadFile(store); string(after) != string(before) {
+			t.Fatal("the store changed after Serve ended")
+		}
 	}
 }
 

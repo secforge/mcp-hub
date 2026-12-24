@@ -2,6 +2,8 @@ package cmdagent
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -9,8 +11,9 @@ import (
 )
 
 // handled remembers, over restarts, every message that matched a rule, so
-// that one delivered again does not run again. Its file holds one id per
-// line and only grows: what a server may repeat has no age limit.
+// that one delivered again does not run again. Its file holds one hashed id
+// per line, since the server chooses some ids and could otherwise break the
+// file with one, and only grows: what a server may repeat has no age limit.
 type handled struct {
 	mu   sync.Mutex
 	path string
@@ -37,6 +40,8 @@ func loadHandled(path string) (*handled, error) {
 // add records id. first is false when it was recorded before. An id that
 // could not be written is not recorded, and its message must not run.
 func (h *handled) add(id string) (first bool, err error) {
+	sum := sha256.Sum256([]byte(id))
+	id = hex.EncodeToString(sum[:])
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.ids[id] {
