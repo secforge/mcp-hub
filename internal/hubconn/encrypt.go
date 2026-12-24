@@ -39,6 +39,10 @@ type encRef struct {
 	index  int
 }
 
+// ErrNotEncrypted refuses a session that a key was given for.
+var ErrNotEncrypted = errors.New("a key was given, but this session is not encrypted: anything sent here " +
+	"would be readable by the server, so the connection was not made")
+
 // setupEncryption prepares the session's encryption from what joined
 // stated and the key this client was given. A key for a session that is
 // not encrypted is refused: whoever passed it expects what they send to
@@ -48,8 +52,7 @@ type encRef struct {
 func (c *Conn) setupEncryption(params *wire.Encryption, key []byte) error {
 	switch {
 	case params == nil && key != nil:
-		return errors.New("a key was given, but this session is not encrypted: anything sent here " +
-			"would be readable by the server, so the connection was not made")
+		return ErrNotEncrypted
 	case params == nil:
 		return nil
 	case params.V != hubenc.Version:

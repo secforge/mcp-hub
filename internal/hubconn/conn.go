@@ -1289,7 +1289,7 @@ func startConn(ws transport, raw []byte, snapPongWait, snapWriteWait, snapConfir
 	if wire.FrameType(raw) == wire.TypeError {
 		ws.Close()
 		if ev, ok := decodeEvent(raw); ok {
-			return nil, &RefusedError{Code: ev.Code, Text: ev.Text}
+			return nil, &RefusedError{Code: ev.Code, Text: ev.Text, Retryable: ev.Retryable}
 		}
 		return nil, fmt.Errorf("the server refused: %s", raw)
 	}
