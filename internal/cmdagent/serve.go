@@ -598,7 +598,7 @@ func (h *handler) message(ev hubconn.Event) {
 		first, err := h.seen.add(id)
 		if err != nil {
 			log.Error("not run: it could not be recorded as handled", "error", err)
-			h.background(func() { h.reply(log, ev.PeerID, m.Rule.Name+": not run, "+err.Error(), "") })
+			h.background(func() { h.reply(log, ev.PeerID, m.Rule.Name+": not run, "+err.Error(), "", false) })
 			return
 		}
 		if !first {
@@ -612,14 +612,14 @@ func (h *handler) message(ev hubconn.Event) {
 		log.Info("ran", "step", r.Step, "exit", r.ExitCode, "timedOut", r.TimedOut, "error", r.StartErr,
 			"duration", r.Duration.Round(time.Millisecond))
 		h.idle(m.Rule.Name)
-		h.reply(log, ev.PeerID, m.Rule.Name+": "+r.status(m.Rule), r.Output)
+		h.reply(log, ev.PeerID, m.Rule.Name+": "+r.status(m.Rule), r.Output, m.Rule.Markdown)
 		h.checkReplaced()
 	}
 	if refusal := h.begin(m.Rule.Name, run); refusal != "" {
 		log.Warn("not run", "reason", refusal)
 		// Off this goroutine: a reply waits for its acknowledgement, and
 		// the messages behind this one would wait with it.
-		h.background(func() { h.reply(log, ev.PeerID, m.Rule.Name+": "+refusal, "") })
+		h.background(func() { h.reply(log, ev.PeerID, m.Rule.Name+": "+refusal, "", false) })
 	}
 }
 
@@ -688,7 +688,16 @@ func (s *server) end() {
 // reply sends status and output to the sender alone. A conversation
 // mirrored from a chat platform has no private messages, so there
 // everyone gets the status and nobody the output.
-func (h *handler) reply(log *slog.Logger, to, status, output string) {
+func (h *handler) reply(log *slog.Logger, to, status, output string, markdown bool) {
+	accepted := h.conn.AcceptedFormats()
+	format, gap := "", "\n"
+	switch {
+	case markdown && output != "" && slices.Contains(accepted, "markdown"):
+		// A table right under the status would be read as its paragraph.
+		format, gap = "markdown", "\n\n"
+	case slices.Contains(accepted, "text"):
+		format = "text"
+	}
 	text := status
 	if kind := h.conn.ConversationKind(); kind != "" && kind != "hub" {
 		to = ""
@@ -696,11 +705,7 @@ func (h *handler) reply(log *slog.Logger, to, status, output string) {
 			text += " (output not shown: this conversation has no private messages)"
 		}
 	} else if output != "" {
-		text += "\n" + output
-	}
-	format := ""
-	if slices.Contains(h.conn.AcceptedFormats(), "text") {
-		format = "text"
+		text += gap + output
 	}
 	h.sendMu.Lock()
 	defer h.sendMu.Unlock()

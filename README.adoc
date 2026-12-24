@@ -492,6 +492,9 @@ expression has to exclude a leading `-`, as `\w+` does.
 all steps together (default 30 s, at most 60 min). A run that takes longer is
 killed with its children. A program that a finished step left in the background
 goes on; one that is to outlive `serve` itself has to redirect its output.
+`format`:: `markdown` if the commands print markdown, which is then shown as
+such where the conversation accepts it. Otherwise, and by default, the output
+is sent as plain `text`.
 
 Every read-write conversation shared with the agent is served, so `*` covers
 everyone in all of them. An encrypted one needs its key file in `keyFiles`.

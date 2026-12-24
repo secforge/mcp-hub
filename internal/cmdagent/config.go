@@ -55,6 +55,8 @@ type Rule struct {
 	Dir      string
 	// Timeout covers all steps together.
 	Timeout time.Duration
+	// Markdown says the commands' output is markdown.
+	Markdown bool
 
 	re *regexp.Regexp
 }
@@ -81,6 +83,7 @@ type ruleFile struct {
 	Commands [][]string `json:"commands"`
 	Dir      string     `json:"dir"`
 	Timeout  string     `json:"timeout"`
+	Format   string     `json:"format"`
 }
 
 // Load reads and checks a config file. The file holds the agent link, a
@@ -214,6 +217,13 @@ func (rf ruleFile) rule(project string) (Rule, error) {
 			return r, fmt.Errorf("timeout must be more than 0 and at most %v", maxTimeout)
 		}
 		r.Timeout = d
+	}
+	switch rf.Format {
+	case "", "text":
+	case "markdown":
+		r.Markdown = true
+	default:
+		return r, fmt.Errorf("format must be \"text\" or \"markdown\", not %q", rf.Format)
 	}
 	return r, nil
 }

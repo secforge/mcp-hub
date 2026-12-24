@@ -639,6 +639,39 @@ func TestServeStopsWhileDialling(t *testing.T) {
 	}
 }
 
+func TestServeRepliesInTheRulesFormat(t *testing.T) {
+	const output = "**bold**"
+	markdown := ruleObject("md", `/md`, []string{alice}, []string{"/bin/echo", output})
+	markdown["format"] = "markdown"
+	plain := ruleObject("plain", `/plain`, []string{alice}, []string{"/bin/echo", output})
+	for name, c := range map[string]struct {
+		accepted, md, plain string
+	}{
+		"both":          {`["text","markdown"]`, "markdown", "text"},
+		"no markdown":   {`["text"]`, "text", "text"},
+		"nothing known": {``, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := agenttest.New(t, grant("c1"))
+			if c.accepted != "" {
+				srv.Features = map[string]json.RawMessage{"formats": json.RawMessage(`{"accepted":` + c.accepted + `}`)}
+			}
+			f := newFixture(t, srv, nil, markdown, plain).serve()
+			f.untilOpen("c1")
+			f.srv.Msg("c1", alice, "/md", "1")
+			r := f.untilReplies("c1", 1)[0]
+			// A block such as a table needs the blank line.
+			if want := "s\n\n" + output; r.Format != c.md || (c.md == "markdown" && !strings.HasSuffix(r.Text, want)) {
+				t.Errorf("markdown rule: %+v", r)
+			}
+			f.srv.Msg("c1", alice, "/plain", "2")
+			if r := f.untilReplies("c1", 2)[1]; r.Format != c.plain || !strings.HasSuffix(r.Text, "s\n"+output) || strings.Contains(r.Text, "\n\n") {
+				t.Errorf("plain rule: %+v", r)
+			}
+		})
+	}
+}
+
 func TestServeLogsARefusedReply(t *testing.T) {
 	srv := agenttest.New(t, grant("c1"))
 	srv.Features = map[string]json.RawMessage{"actionAcks": json.RawMessage("{}"), "correlation": json.RawMessage("{}")}

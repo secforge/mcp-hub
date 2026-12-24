@@ -99,15 +99,6 @@ func Run(ctx context.Context, m *Match, sender, conv string) Result {
 	return res
 }
 
-// Reply is the message that reports r to the sender.
-func (r Result) Reply(rule *Rule) string {
-	s := rule.Name + ": " + r.status(rule)
-	if r.Output != "" {
-		s += "\n" + r.Output
-	}
-	return s
-}
-
 // status is the reply's first line, without the rule's name.
 func (r Result) status(rule *Rule) string {
 	s := ""

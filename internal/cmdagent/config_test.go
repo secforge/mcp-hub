@@ -80,6 +80,7 @@ func TestLoadRefuses(t *testing.T) {
 	}{
 		"unknown field":      {top("conversations", []string{"x"}), "conversations"},
 		"unknown rule field": {with("command", "x"), "command"},
+		"unknown format":     {with("format", "html"), "format"},
 		"trailing data":      {`{"link":"a#b","project":"/tmp"} {}`, "after"},
 		"no link":            {top("link", ""), "link"},
 		"no credential":      {top("link", "wss://hub.example/agent/join"), "link"},

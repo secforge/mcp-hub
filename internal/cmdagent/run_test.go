@@ -168,23 +168,22 @@ func TestRunCleansOutput(t *testing.T) {
 	}
 }
 
-func TestReply(t *testing.T) {
+func TestStatus(t *testing.T) {
 	one := &Rule{Name: "switch", Timeout: 30 * time.Second, Commands: [][]string{{"a"}}}
 	two := &Rule{Name: "update", Timeout: 15 * time.Minute, Commands: [][]string{{"a"}, {"b"}}}
 	for want, c := range map[string]struct {
 		rule *Rule
 		r    Result
 	}{
-		"switch: exit 0, 0.4s\nhello":               {one, Result{Step: 1, Duration: 412 * time.Millisecond, Output: "hello"}},
 		"switch: exit 0, 0.4s":                      {one, Result{Step: 1, Duration: 412 * time.Millisecond}},
 		"update: step 1 of 2 exit 3, 0.9s":          {two, Result{Step: 1, ExitCode: 3, Duration: 900 * time.Millisecond}},
 		"update: step 2 of 2 exit 0, 62.0s":         {two, Result{Step: 2, Duration: 62 * time.Second}},
-		"switch: timed out after 30s\npartial":      {one, Result{Step: 1, ExitCode: -1, TimedOut: true, Output: "partial"}},
+		"switch: timed out after 30s":               {one, Result{Step: 1, ExitCode: -1, TimedOut: true}},
 		"update: step 2 of 2 timed out after 15m0s": {two, Result{Step: 2, ExitCode: -1, TimedOut: true}},
 		"switch: could not start: no such file":     {one, Result{Step: 1, ExitCode: -1, StartErr: errors.New("no such file")}},
 		"switch: killed, 0.1s":                      {one, Result{Step: 1, ExitCode: -1, Duration: 100 * time.Millisecond}},
 	} {
-		if got := c.r.Reply(c.rule); got != want {
+		if got := c.rule.Name + ": " + c.r.status(c.rule); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
 	}
