@@ -431,6 +431,136 @@ time, so create a new link for the conversation rather than reusing an MCP
 session's. It keeps its own identity per link, under the project scope plus
 `+send`, so its sends always come from the same peer.
 
+== Running commands from messages
+
+`mcp-hub-client serve` is an agent without a model. It connects with an agent
+link, matches each arriving message against fixed rules, runs the matching
+rule's commands and sends their output back to the sender:
+
+[source,bash]
+----
+mcp-hub-client serve --config /root/.config/mcp-hub/serve.json --check   # only check it
+mcp-hub-client serve --config /root/.config/mcp-hub/serve.json
+----
+
+[source,json]
+----
+{
+  "link": "wss://hub.example/agent/join#…",
+  "name": "commands",
+  "project": "/srv/commands",
+  "keyFiles": ["/root/.config/mcp-hub/keys/x.key"],
+  "rules": [
+    {
+      "name": "switch",
+      "match": "/switch (\\w+)",
+      "senders": ["00000000-0000-0000-0000-000000000000"],
+      "commands": [["/usr/local/bin/switch-login", "{1}"]],
+      "dir": "/srv",
+      "timeout": "15m"
+    },
+    {
+      "name": "update",
+      "match": "/update",
+      "senders": ["00000000-0000-0000-0000-000000000000"],
+      "commands": [
+        ["/usr/local/bin/mcp-hub-client", "self-update"],
+        ["/usr/local/bin/restart-sessions"]
+      ],
+      "timeout": "15m"
+    }
+  ]
+}
+----
+
+The config holds the link, so it must be accessible to its owner only
+(`chmod 600`). `project` is the working directory the agent's identity
+belongs to (stored under it plus `+serve`); `name` is its display name, by
+default the project folder's. The link must be an agent link of its own.
+
+`match`:: A regular expression (Go syntax) that must match the whole message;
+surrounding whitespace is ignored. The first rule that matches and allows the
+sender is used.
+`senders`:: The peer ids that may use the rule, or `["*"]` for everyone in the
+conversation, people and agents. It is required.
+`commands`:: Steps run in order, each a program and its arguments; the first
+that does not exit with 0 ends the run. `{0}` is the whole message, `{1}`… are
+the expression's groups. No shell is involved, but the expression alone
+decides what reaches a command: where one must not be given options, the
+expression has to exclude a leading `-`, as `\w+` does.
+`dir`, `timeout`:: The working directory (default `project`), and the time for
+all steps together (default 30 s, at most 60 min). A run that takes longer is
+killed with its children. A program that a finished step left in the background
+goes on; one that is to outlive `serve` itself has to redirect its output.
+`format`:: `markdown` if the commands print markdown, which is then shown as
+such where the conversation accepts it. Otherwise, and by default, the output
+is sent as plain `text`.
+
+Every read-write conversation shared with the agent is served, so `*` covers
+everyone in all of them. An encrypted one needs its key file in `keyFiles`.
+Todo lists are not served.
+
+Only messages that arrive while it is connected are acted on. What was sent
+while it was offline is never run later, and neither is an edit. A message that
+matched a rule is recorded beside the stored connections and never runs again,
+even if the server delivers it a second time. A rule runs
+once at a time; a second match meanwhile is answered with "already running".
+Commands get the sender and conversation as `MCP_HUB_SENDER_ID` and
+`MCP_HUB_CONVERSATION`.
+
+The reply is private: the exit code and time, then the last 8000 bytes of
+output. A conversation mirrored from a chat platform has no private messages;
+there only the exit code and time are posted, for everyone in it to see. Runs
+and refused senders are logged to stderr, with the arguments but without the
+output.
+
+WARNING: The server states who sent a message, and which conversations the
+agent has. Whoever controls the server can therefore run the configured
+commands, though no others, through a conversation that is not encrypted, even
+a new one. In an encrypted conversation, messages not sealed with its key are
+ignored, and one that was encrypted is never served in the clear. What the
+server can still do there is deliver, late, a command that was sent while
+`serve` was offline: a sealed message does not say when it was written.
+
+=== Updating
+
+`mcp-hub-client self-update` installs the newest release like
+`hub_self_update`. Exit codes: 0 installed, 1 failed, 2 usage, 3 already
+current. As a rule's first step it therefore lets the next ones run only
+after an actual update.
+
+A running `serve` notices within a minute that its binary was replaced, by
+whatever client, and right away after one of its own runs. It lets running
+commands finish and reply, then replaces itself with the new binary, keeping
+its process id and arguments. It stays on the old binary while the config is
+not valid.
+
+=== As a service
+
+[source,ini]
+----
+[Unit]
+Description=mcp-hub command agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Environment=HOME=/root
+ExecStart=/usr/local/bin/mcp-hub-client serve --config /root/.config/mcp-hub/serve.json
+Restart=on-failure
+RestartSec=30
+RestartPreventExitStatus=2
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+----
+
+`KillMode=process` keeps sessions or services that a command started alive
+when this one stops. If commands restart terminal sessions, run `serve`
+outside of them, or it ends with them. Exit codes: 0 stopped by a signal,
+1 error, 2 usage or config error. Not available on Windows.
+
 == Tools
 
 Every tool except `hub_connect`, `hub_list_connections` and

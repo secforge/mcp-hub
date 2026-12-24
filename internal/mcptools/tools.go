@@ -1077,22 +1077,6 @@ func (s *session) willAutoReconnect(conn *hubconn.Conn) bool {
 	return s.redialLink != "" && !s.reconnecting
 }
 
-// reconnectBackoff is how long to wait before the attempt numbered
-// attempt, for a drop the server did not schedule. It rises so a hub that
-// is gone for hours is not dialled every second, and it stops rising so a
-// hub that comes back after those hours is found within a minute rather
-// than at the end of an ever-doubling wait.
-func reconnectBackoff(attempt int) time.Duration {
-	steps := []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second}
-	if attempt < 1 {
-		attempt = 1
-	}
-	if attempt > len(steps) {
-		return time.Minute
-	}
-	return steps[attempt-1]
-}
-
 // scheduleReconnect brings a dropped connection back, and tells the
 // reader either way.
 //
@@ -1126,7 +1110,7 @@ func (s *session) scheduleReconnect(conn *hubconn.Conn) {
 	delay := conn.SuggestedReconnectDelay()
 	scheduled := delay > 0
 	if !scheduled {
-		delay = reconnectBackoff(1)
+		delay = hubconn.ReconnectBackoff(1)
 	}
 	s.reconnecting = true
 	s.reconnectAt = time.Now().Add(delay)
@@ -1208,7 +1192,7 @@ func (s *session) reconnectLoop(link, name string, interval time.Duration, sched
 		// backs off, so an hours-long outage is not dialled every second
 		// and a host that wakes up is still found within a minute.
 		if !scheduled {
-			interval = reconnectBackoff(attempt + 1)
+			interval = hubconn.ReconnectBackoff(attempt + 1)
 		}
 		s.mu.Lock()
 		s.reconnectAt = time.Now().Add(interval)

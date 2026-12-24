@@ -245,7 +245,7 @@ func (ag *agentSession) retryFailed(a *hubconn.Agent, failed map[string]string) 
 // between attempts, until it is open, its grant ends, the agent socket is
 // replaced, or the attempts run out — then it says so once.
 func (ag *agentSession) retryOpen(a *hubconn.Agent, conv string, attempt int) {
-	time.Sleep(reconnectBackoff(attempt))
+	time.Sleep(hubconn.ReconnectBackoff(attempt))
 	ag.opMu.Lock()
 	defer ag.opMu.Unlock()
 	ag.mu.Lock()
@@ -856,7 +856,7 @@ func (ag *agentSession) scheduleReconnect(prev *hubconn.Agent) {
 	delay := prev.SuggestedReconnectDelay()
 	scheduled := delay > 0
 	if !scheduled {
-		delay = reconnectBackoff(1)
+		delay = hubconn.ReconnectBackoff(1)
 	}
 	ag.reconnecting = true
 	ag.reconnectAt = time.Now().Add(delay)
@@ -942,7 +942,7 @@ func (ag *agentSession) reconnectLoop(interval time.Duration, scheduled bool, ge
 			return
 		}
 		if !scheduled {
-			interval = reconnectBackoff(attempt + 1)
+			interval = hubconn.ReconnectBackoff(attempt + 1)
 		}
 		ag.mu.Lock()
 		ag.reconnectAt = time.Now().Add(interval)
@@ -1485,7 +1485,7 @@ const maxReopenAttempts = 6
 // why is what ended it, said in the notice so an unexpected close can be
 // traced.
 func (ag *agentSession) retryReopen(a *hubconn.Agent, s *session, attempt int, why string) {
-	delay := reconnectBackoff(attempt)
+	delay := hubconn.ReconnectBackoff(attempt)
 	s.mu.Lock()
 	if s.conn == nil {
 		s.reconnectAt = time.Now().Add(delay)

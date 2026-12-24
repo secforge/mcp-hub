@@ -41,6 +41,8 @@ func (c *Conn) AgentUpgrade(commit string) (Event, bool, error) {
 type RefusedError struct {
 	Code string
 	Text string
+	// Retryable is the server saying the same request may succeed later.
+	Retryable bool
 }
 
 func (e *RefusedError) Error() string {

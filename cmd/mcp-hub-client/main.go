@@ -23,6 +23,12 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "send" {
 		os.Exit(runSend(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "serve" {
+		os.Exit(runServe(os.Args[2:], os.Stderr))
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "self-update" {
+		os.Exit(runSelfUpdate(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "move-links" {
 		os.Exit(runMoveLinks(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -42,8 +48,8 @@ func main() {
 	// MCP server instead would read an empty stdin and exit 0 — a silent
 	// success for a command that never ran.
 	if len(os.Args) >= 2 {
-		fmt.Fprintf(os.Stderr, "mcp-hub-client %s: unknown command %q (commands: send, keygen, wait, "+
-			"move-links, version; no argument runs the MCP server)\n", version.Short(), os.Args[1])
+		fmt.Fprintf(os.Stderr, "mcp-hub-client %s: unknown command %q (commands: send, serve, self-update, "+
+			"keygen, wait, move-links, version; no argument runs the MCP server)\n", version.Short(), os.Args[1])
 		os.Exit(2)
 	}
 

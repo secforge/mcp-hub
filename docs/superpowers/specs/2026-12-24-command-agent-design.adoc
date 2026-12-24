@@ -1,0 +1,165 @@
+= Command agent (`mcp-hub-client serve`): design
+:toc!:
+
+Short design, 2026-12-24. Steffen approved the approach and the rules
+marked _approved_; everything marked _builder's call_ fills a gap and can
+still be changed.
+
+== Intent
+
+An agent that needs no model. It connects to a server with an agent link
+and has a working directory like any agent, but reacts to incoming
+messages with fixed rules: a regular expression, a sender filter and a
+command whose output is sent back. First use: switching the login the
+agents on a machine run under, which has to work when no model can answer.
+
+== Goals, non-goals, anti-goals
+
+* Goal: a message from an allowed sender that matches a rule runs exactly
+  the configured command, and the sender gets its output.
+* Non-goal: conversation, free-form commands, a web UI, installing or
+  supervising the service.
+* Anti-goal: a message must never be able to run anything the config file
+  does not name.
+
+== Approaches
+
+* *A mode of the existing client binary (approved).* Reuses its
+  connection, encryption and identity code, its release and its
+  self-update.
+* A standalone binary: rejected, because it needs a release and rollout of
+  its own for the same code.
+* A script around `mcp-hub-client send` and `wait`: rejected. `send` cannot
+  use agent links, and `wait` needs a running MCP session.
+
+== Design
+
+=== Config (approved unless noted)
+
+`mcp-hub-client serve --config <file>`. JSON _(builder's call: no new
+dependency)_, unknown fields refused.
+
+[source,json]
+----
+{
+  "link": "wss://…/agent/join#…",
+  "name": "commands",
+  "project": "/srv/commands",
+  "keyFiles": ["/root/.config/mcp-hub/keys/x.key"],
+  "rules": [
+    {
+      "name": "switch",
+      "match": "/switch (\\w+)",
+      "senders": ["00000000-0000-0000-0000-000000000000"],
+      "commands": [["/usr/local/bin/switch-login", "{1}"]],
+      "dir": "/srv",
+      "timeout": "15m"
+    },
+    {
+      "name": "update",
+      "match": "/update",
+      "senders": ["00000000-0000-0000-0000-000000000000"],
+      "commands": [
+        ["/usr/local/bin/mcp-hub-client", "self-update"],
+        ["/usr/local/bin/restart-sessions"]
+      ],
+      "timeout": "15m"
+    }
+  ]
+}
+----
+
+* The file holds the link, so it is refused when group or others can read
+  it, like a key file _(builder's call)_.
+* `senders` lists peer IDs, or is exactly `["*"]` for everyone in the
+  conversation, people and agents. A missing or empty `senders`, or `*`
+  mixed with IDs, is a config error and the program does not start.
+* `match` must match the whole message (surrounding whitespace trimmed).
+* `commands` is a list of steps, each a program and its arguments. They run
+  in order, and the first one that does not exit with 0 ends the run
+  (Steffen: combine self-update with other commands). `{0}` is the whole message,
+  `{1}`… the captured groups. No shell is involved. A placeholder in the
+  program name, or one naming a group that does not exist, is a config
+  error.
+* `dir` defaults to `project`; `timeout` covers all steps together and
+  defaults to 30 s, at most 60 min _(builder's call)_.
+* Every read-write conversation shared with the agent is served; there is no
+  conversation filter (Steffen). So `*` covers everyone in all of them.
+* `keyFiles` is optional and only for encrypted conversations: each is opened
+  with the key that fits. One that no key fits cannot be read, and is logged
+  _(builder's call)_.
+
+=== Running
+
+* Rules are tried in order; the first whose regex *and* sender filter match
+  runs. No match means no reply; a match from a sender no rule allows is
+  only logged.
+* Only live messages count. Whatever arrived while offline is skipped, and
+  so are edits, the agent's own messages and the server's system messages.
+* A captured value may start with `-` when the regex allows it (Steffen): the
+  regex alone decides what reaches a command, so one that must not pass
+  options has to exclude them, as `\w+` does.
+* A rule runs once at a time. A second match meanwhile is answered with
+  "already running" rather than queued, so nothing runs late _(builder's
+  call)_.
+* Each step gets no stdin, and `MCP_HUB_SENDER_ID` and
+  `MCP_HUB_CONVERSATION` in its environment. On timeout or shutdown its
+  whole process group is killed; a background child of a step that ended by
+  itself lives on.
+
+=== Reply and log
+
+* A conversation mirrored from a chat platform (Teams, Slack) has no private
+  messages. There only the status line is posted, without output _(builder's
+  call)_. Todo lists are not served _(builder's call)_.
+* The reply goes privately to the sender: first line `switch: exit 0, 0.4s`,
+  with several steps `update: step 1 of 2 exit 3, 0.9s` for the one that
+  ended the run (or `timed out after 30s`, `could not start: …`), then stdout and stderr
+  together, sent as plain text where the conversation accepts it.
+* At most 8000 bytes of output are sent, keeping the end and saying how
+  much was cut _(builder's call)_. Terminal escapes are removed.
+* Every run and refusal is logged to stderr with UTC time, rule, sender,
+  conversation, arguments, exit code and duration. Output is not logged.
+
+=== Connection
+
+* The identity is stored under `<project>+serve`, apart from a Claude
+  session in the same folder. A lock refuses a second `serve` on the same
+  link.
+* After a drop it reconnects with the client's usual waits. A refusal that
+  retrying cannot fix ends the program with exit code 1.
+* Unix only; on Windows it says so and exits _(builder's call)_.
+
+=== Self-update (Steffen)
+
+* New command `mcp-hub-client self-update`: the same signed update as
+  `hub_self_update`, for scripts and rules. Exit code 0 means a new version
+  was installed, 3 that there was none, 1 that it failed. So in a list of
+  steps, what follows runs only after an actual update.
+* `serve` notices that its binary was replaced, by whichever client did it,
+  after each run and otherwise every minute. It then replaces itself with the
+  new binary (`exec`, same process ID, same arguments) and reconnects.
+* Before that it lets running commands finish and send their replies; new
+  matches meanwhile are answered with "restarting" and not run. If the config
+  file has become invalid it keeps running and logs why.
+* A message that arrives during the few seconds of the restart is skipped
+  like any other offline message.
+
+== Trust
+
+The server assigns sender IDs and conversations. Whoever controls it can
+trigger the configured commands, but no others, through a conversation that
+is not encrypted, even a new one. Accepted with the approval.
+
+In an encrypted conversation, a message not sealed with the key for its stated
+sender is ignored, and one that was encrypted once is never served in the
+clear. Every message that matched a rule is recorded and never runs again. The
+server can still deliver late a command sent while `serve` was offline.
+
+== Where it runs
+
+As an ordinary service (systemd, with `KillMode=process`), outside any
+terminal multiplexer. Its commands may stop and start agent sessions, so
+`serve` must not be a window or a child of one of them. A timeout in the
+middle of such a command could leave sessions stopped, so its rule gets a
+generous `timeout`.
