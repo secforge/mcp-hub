@@ -508,6 +508,30 @@ func TestServeRefusesDroppedEncryption(t *testing.T) {
 	}
 }
 
+func TestServeEncryptedOnly(t *testing.T) {
+	srv := agenttest.New(t, grant("sealed"), grant("c1"))
+	keyFile, enc := encryption(t)
+	srv.Encrypt("sealed", enc)
+	f := newFixture(t, srv, []string{keyFile})
+	f.cfg.EncryptedOnly = true
+	f.serve()
+	f.untilServed("sealed")
+	refused := func(n int) func() bool {
+		return func() bool { return strings.Count(f.log.String(), "it is not encrypted") == n }
+	}
+	f.until("the plain conversation is refused", refused(1))
+	// One the server adds later is no different.
+	srv.Assign(grant("c2"))
+	f.until("the new one is refused", refused(2))
+	f.srv.Msg("c1", alice, "/run plain", "1")
+	f.srv.Msg("c2", alice, "/run added", "2")
+	f.send("sealed", alice, "", sealed(t, keyFile, enc, "/run sealed", 0))
+	f.untilReplies("sealed", 1)
+	if f.runs() != "sealed" || len(f.replies("c1")) != 0 || len(f.replies("c2")) != 0 {
+		t.Errorf("runs %q", f.runs())
+	}
+}
+
 func TestServeRunsAMessageOnce(t *testing.T) {
 	srv := agenttest.New(t, grant("sealed"), grant("c1"))
 	keyFile, enc := encryption(t)

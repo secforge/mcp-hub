@@ -149,7 +149,9 @@ dependency)_, unknown fields refused.
 
 The server assigns sender IDs and conversations. Whoever controls it can
 trigger the configured commands, but no others, through a conversation that
-is not encrypted, even a new one. Accepted with the approval.
+is not encrypted, even a new one. Accepted with the approval. The setting
+`encryptedOnly` (added 2026-12-25, off by default) leaves such conversations
+unserved.
 
 In an encrypted conversation, a message not sealed with the key for its stated
 sender is ignored, and one that was encrypted once is never served in the

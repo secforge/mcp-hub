@@ -450,6 +450,7 @@ mcp-hub-client serve --config /root/.config/mcp-hub/serve.json
   "name": "commands",
   "project": "/srv/commands",
   "keyFiles": ["/root/.config/mcp-hub/keys/x.key"],
+  "encryptedOnly": true,
   "rules": [
     {
       "name": "switch",
@@ -498,6 +499,8 @@ is sent as plain `text`.
 
 Every read-write conversation shared with the agent is served, so `*` covers
 everyone in all of them. An encrypted one needs its key file in `keyFiles`.
+With `encryptedOnly`, one that is not encrypted is not served; it is off by
+default.
 Todo lists are not served.
 
 Only messages that arrive while it is connected are acted on. What was sent
@@ -517,7 +520,7 @@ output.
 WARNING: The server states who sent a message, and which conversations the
 agent has. Whoever controls the server can therefore run the configured
 commands, though no others, through a conversation that is not encrypted, even
-a new one. In an encrypted conversation, messages not sealed with its key are
+a new one. Set `encryptedOnly` to rule that out. In an encrypted conversation, messages not sealed with its key are
 ignored, and one that was encrypted is never served in the clear. What the
 server can still do there is deliver, late, a command that was sent while
 `serve` was offline: a sealed message does not say when it was written.
