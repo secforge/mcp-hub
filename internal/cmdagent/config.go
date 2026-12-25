@@ -39,7 +39,10 @@ type Config struct {
 	Project string
 	// KeyFiles are tried in order on each encrypted conversation.
 	KeyFiles []string
-	Rules    []Rule
+	// EncryptedOnly leaves conversations that are not encrypted unserved:
+	// in those the server can write in anyone's name.
+	EncryptedOnly bool
+	Rules         []Rule
 }
 
 // Rule runs Commands for a message that matches and comes from an allowed
@@ -69,11 +72,12 @@ type Match struct {
 }
 
 type configFile struct {
-	Link     string     `json:"link"`
-	Name     string     `json:"name"`
-	Project  string     `json:"project"`
-	KeyFiles []string   `json:"keyFiles"`
-	Rules    []ruleFile `json:"rules"`
+	Link          string     `json:"link"`
+	Name          string     `json:"name"`
+	Project       string     `json:"project"`
+	KeyFiles      []string   `json:"keyFiles"`
+	EncryptedOnly bool       `json:"encryptedOnly"`
+	Rules         []ruleFile `json:"rules"`
 }
 
 type ruleFile struct {
@@ -129,10 +133,13 @@ func parse(raw []byte) (*Config, error) {
 			return nil, fmt.Errorf("keyFiles: %s: %w", k, err)
 		}
 	}
+	if f.EncryptedOnly && len(f.KeyFiles) == 0 {
+		return nil, errors.New("encryptedOnly without keyFiles would serve nothing")
+	}
 	if len(f.Rules) == 0 {
 		return nil, errors.New("rules is empty, so there is nothing to serve")
 	}
-	cfg := &Config{Link: f.Link, Name: f.Name, Project: f.Project, KeyFiles: f.KeyFiles}
+	cfg := &Config{Link: f.Link, Name: f.Name, Project: f.Project, KeyFiles: f.KeyFiles, EncryptedOnly: f.EncryptedOnly}
 	names := map[string]bool{}
 	for i, rf := range f.Rules {
 		if strings.TrimSpace(rf.Name) == "" {

@@ -447,6 +447,10 @@ func (s *server) open(ctx context.Context, a *hubconn.Agent, conv string) opened
 		if encrypted, _ = conn.Encrypted(); encrypted {
 			conn.Close()
 			conn = nil
+		} else if s.cfg.EncryptedOnly {
+			conn.Close()
+			r.err, r.unserved = errors.New("it is not encrypted, and encryptedOnly is set"), true
+			return r
 		}
 	}
 	if encrypted {
