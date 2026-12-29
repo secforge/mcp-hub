@@ -858,10 +858,10 @@ an argument, which every user of the machine can read, so the message itself
 is in a file only its owner can read, in `harness-transport/codex` under the
 user's cache directory (removed after 30 days).
 
-Codex names its session only with a tool call. On Linux, without the background
-server, the client finds it before that by the transcript the session holds
-open, so messages arrive after a restart too. Elsewhere, nothing is pushed
-before the first call of a hub tool.
+Codex names its session only with a tool call. On Linux, for a session started
+with `--no-daemon`, the client finds it before that by the transcript the
+session holds open, so messages arrive after a restart too. Everywhere else,
+nothing is pushed before the first call of a hub tool.
 
 A pushed message is attributed to `mcp:<connection>`, carries a header
 saying whether it is untrusted peer content, an OPERATOR message, history
