@@ -134,7 +134,12 @@ v0.1.1: `[cursor: …]` and `[no cursor: this message cannot be re-fetched]`.
 A test matching `[cursor:` would pass today and fail on the first
 client-authored notice.
 
-## Codex push is built but has never run against a Codex session
+## Codex push over the shared daemon has never run against a Codex session
+
+**Without the daemon it has.** On 2026-12-29 a Codex 0.180.0 session started
+with `--no-daemon` was sent three messages at once through a local hub. Each
+arrived by itself through `codex queue`, one per turn, and was answered with
+`hub_send`. What follows is about the other route, the daemon's socket.
 
 **What is built.** A Codex caller is push-only, like a Claude one: events
 are delivered as they arrive, `hub_wait` and `hub_receive` are not
@@ -298,7 +303,7 @@ the column moved, it could have reported THAT it moved with nothing
 saying why, which is a gap in the instrument rather than a finding about
 the client.
 
-**What has not happened.** None of the CODEX path has been exercised
+**What has not happened.** The daemon's socket has not been exercised
 against a real Codex session. One connected to this hub on 2026-09-20
 and was in PULL mode: hub_wait and hub_receive were still in its tool
 list, because the switch is gated on the harness being reachable and

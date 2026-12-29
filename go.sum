@@ -28,8 +28,8 @@ github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWb
 github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 h1:KRzFb2m7YtdldCEkzs6KqmJw4nqEVZGK7IN2kJkjTuQ=
 github.com/santhosh-tekuri/jsonschema/v6 v6.0.2/go.mod h1:JXeL+ps8p7/KNMjDQk3TCwPpBy0wYklyWTfbkIzdIFU=
-github.com/secforge/harness-transport v0.2.1 h1:oVWvzExe5Qhto1GlJtWHYJnYHzJH3uaMi8aA+Hwng3Q=
-github.com/secforge/harness-transport v0.2.1/go.mod h1:HX6to14HcGLeeFCPnU2U+hfq4ON0/zeurIyzgpxN7To=
+github.com/secforge/harness-transport v0.3.0 h1:EYLDGe7h5+pXTunLC7f4jdDFiaX79eBIHoMWOr1J1WY=
+github.com/secforge/harness-transport v0.3.0/go.mod h1:HX6to14HcGLeeFCPnU2U+hfq4ON0/zeurIyzgpxN7To=
 github.com/spf13/cast v1.7.1 h1:cuNEagBQEHWN1FnbGEjCXL2szYEXqfJPbP2HNUaca9Y=
 github.com/spf13/cast v1.7.1/go.mod h1:ancEpBxwJDODSW/UG4rDrAqiKolqNNh2DX3mk86cAdo=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=

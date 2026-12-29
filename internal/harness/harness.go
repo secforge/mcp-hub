@@ -30,7 +30,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/secforge/harness-transport/codexmsg"
 	"github.com/secforge/harness-transport/deliver"
 )
 
@@ -266,12 +265,12 @@ func PushOnly() bool {
 // name alone would unregister the pull tools for a caller this process
 // cannot push to, leaving it no way to receive anything at all — the
 // failure being avoided, produced by the fix for it.
+//
+// A session with the shared daemon is reached over its socket, one without
+// through `codex queue`.
 func CodexReachable() bool { return codexReachable() }
 
-var codexReachable = func() bool {
-	_, err := codexmsg.DefaultSocket()
-	return err == nil
-}
+var codexReachable = func() bool { return deliver.CodexReachable() == nil }
 
 // SetCodexReachableForTesting forces the answer and returns a function
 // restoring it. A test cannot rely on whether the machine running it

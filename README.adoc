@@ -829,8 +829,9 @@ is used only where the ones above it are not available:
 . *Unix domain socket push (Claude Code)* — the harness's own messaging
   socket (`CLAUDE_CODE_MESSAGING_SOCKET`); messages arrive in the session
   as they happen.
-. *Local server socket push (Codex)* — Codex's own socket, found under
-  `CODEX_HOME`; the same, for Codex.
+. *Push (Codex)* — the same, for Codex: over the socket of its shared
+  background server, found under `CODEX_HOME`, or with `codex queue` where
+  that server does not run (`codex --no-daemon`).
 . *`wait --follow`* — for any other harness that can watch a running
   background process line by line (a `Monitor`-style tool).
 . *`wait`* (one-shot) — for a harness that can run a command in the
@@ -845,10 +846,18 @@ which mode applies and gives the exact command where one is needed.
 === Push (Claude Code, Codex)
 
 When the harness exposes a messaging channel —
-`CLAUDE_CODE_MESSAGING_SOCKET` in Claude Code, or Codex's own socket — the
+`CLAUDE_CODE_MESSAGING_SOCKET` in Claude Code, or Codex's queue — the
 client pushes every event into the session as it arrives, and
 `hub_receive`/`hub_wait` are not registered at all. Nothing needs to be
 started or kept alive; silence means nothing has happened.
+
+Without its background server, a Codex session looks into its queue every
+few seconds and takes one message per turn. What is queued is one line,
+`Message from mcp:<connection>, … @<file>`: `codex queue` takes text only as
+an argument, which every user of the machine can read, so the message itself
+is in a file only its owner can read, in `harness-transport/codex` under the
+user's cache directory (removed after 30 days). Codex names its session only
+with a tool call, so after a restart nothing is pushed before the first one.
 
 A pushed message is attributed to `mcp:<connection>`, carries a header
 saying whether it is untrusted peer content, an OPERATOR message, history

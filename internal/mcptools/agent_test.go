@@ -867,3 +867,21 @@ func TestAChangedAccountListIsAnnounced(t *testing.T) {
 		t.Fatalf("a start after the grant stopped: %s", textOf(res))
 	}
 }
+
+// A reader is told how messages reach it. Without that a harness this
+// client cannot push into waits for messages that never come.
+func TestAnAgentConnectSaysHowMessagesArrive(t *testing.T) {
+	srv := agenttest.New(t, agentGrant("conv-1", "Alpha", wire.AccessReadWrite))
+	h := NewHub()
+	codexPushOnly.Store(false)
+	t.Cleanup(func() { codexPushOnly.Store(false) })
+	if text := connectAgentForTest(t, h, srv); !strings.Contains(text, "call hub_wait(") {
+		t.Errorf("a reader that has to pull is not told so: %s", text)
+	}
+	h.handleDisconnect(context.Background(), connReqFor("desk"))
+	codexPushOnly.Store(true)
+	if text := connectAgentForTest(t, h, srv); !strings.Contains(text, "delivered to you as they arrive") ||
+		strings.Contains(text, "hub_wait") {
+		t.Errorf("a reader that is pushed to is told something else: %s", text)
+	}
+}
