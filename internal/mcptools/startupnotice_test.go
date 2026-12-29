@@ -2,6 +2,7 @@ package mcptools
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/secforge/harness-transport/deliver"
 	"github.com/secforge/mcp-hub/internal/agenttest"
 	"github.com/secforge/mcp-hub/internal/connstore"
 	"github.com/secforge/mcp-hub/internal/harness"
@@ -512,7 +514,16 @@ func TestThePredecessorsConnectionsAreReportedOnceItExits(t *testing.T) {
 // as a Codex session that is still opening.
 type lateDeliverer struct {
 	recordingDeliverer
-	asked int
+	asked    int
+	failures int
+}
+
+func (l *lateDeliverer) Deliver(ctx context.Context, d deliver.Delivery) (deliver.Receipt, error) {
+	if l.failures > 0 {
+		l.failures--
+		return deliver.Receipt{}, errors.New("closed again")
+	}
+	return l.recordingDeliverer.Deliver(ctx, d)
 }
 
 func (l *lateDeliverer) Available() (bool, string) {
@@ -530,6 +541,14 @@ func TestAQueuedStartupNoticeIsPushedOnceTheHarnessIsReady(t *testing.T) {
 	h.pushQueuedStartup(harness.PusherForTesting(d))
 	if d.asked != 3 || len(d.got) != 1 || h.autoReconnect != "" {
 		t.Errorf("asked %d times, pushed %v, still queued %q", d.asked, d.got, h.autoReconnect)
+	}
+
+	// One failed push is not the end of it.
+	h.noteAutoReconnect("reconnected")
+	d = &lateDeliverer{failures: 1}
+	h.pushQueuedStartup(harness.PusherForTesting(d))
+	if len(d.got) != 1 || h.autoReconnect != "" {
+		t.Errorf("after a failed push: pushed %v, still queued %q", d.got, h.autoReconnect)
 	}
 
 	// A tool result that carried it already has said it.

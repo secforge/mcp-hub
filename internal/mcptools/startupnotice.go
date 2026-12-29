@@ -348,7 +348,9 @@ func (h *Hub) pushQueuedStartup(pusher *harness.Pusher) {
 			return
 		}
 		if _, err := h.gate().push(pusher, "[hub: "+note+"]"); err != nil {
+			// Queued again, for a tool result or the next attempt.
 			h.noteAutoReconnect(note)
+			continue
 		}
 		return
 	}
