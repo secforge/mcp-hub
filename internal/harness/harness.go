@@ -342,8 +342,10 @@ func (p *Pusher) Available() (bool, string) {
 
 // Adopt latches the target from an inbound MCP request's _meta.threadId.
 //
-// That is the ONLY place a Codex target comes from: no environment
-// variable carries it, whatever the library's fallback suggests. Hence
+// No environment variable carries a Codex target. This is where the harness
+// names it; before that the library can only read it off the process that
+// launched us, and only where that serves one session, without the shared
+// daemon and without subagents. Hence
 // calling this on every request rather than at startup — a server that
 // has not yet been called has not yet been told which thread it belongs
 // to — and hence a connection opened by one request inheriting what that

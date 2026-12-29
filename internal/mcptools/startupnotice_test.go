@@ -13,6 +13,7 @@ import (
 
 	"github.com/secforge/mcp-hub/internal/agenttest"
 	"github.com/secforge/mcp-hub/internal/connstore"
+	"github.com/secforge/mcp-hub/internal/harness"
 	"github.com/secforge/mcp-hub/internal/wire"
 )
 
@@ -505,4 +506,36 @@ func TestThePredecessorsConnectionsAreReportedOnceItExits(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatal("the predecessor's connection was never reported after it exited")
+}
+
+// lateDeliverer can be delivered into only from the third time it is asked,
+// as a Codex session that is still opening.
+type lateDeliverer struct {
+	recordingDeliverer
+	asked int
+}
+
+func (l *lateDeliverer) Available() (bool, string) {
+	l.asked++
+	return l.asked > 2, "not open yet"
+}
+
+func TestAQueuedStartupNoticeIsPushedOnceTheHarnessIsReady(t *testing.T) {
+	every := startupPushEvery
+	startupPushEvery = time.Millisecond
+	defer func() { startupPushEvery = every }()
+
+	h, d := NewHub(), &lateDeliverer{}
+	h.noteAutoReconnect("reconnected")
+	h.pushQueuedStartup(harness.PusherForTesting(d))
+	if d.asked != 3 || len(d.got) != 1 || h.autoReconnect != "" {
+		t.Errorf("asked %d times, pushed %v, still queued %q", d.asked, d.got, h.autoReconnect)
+	}
+
+	// A tool result that carried it already has said it.
+	d = &lateDeliverer{}
+	h.pushQueuedStartup(harness.PusherForTesting(d))
+	if len(d.got) != 0 {
+		t.Errorf("pushed %v though nothing was queued", d.got)
+	}
 }
