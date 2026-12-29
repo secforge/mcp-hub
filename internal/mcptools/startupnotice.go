@@ -307,8 +307,8 @@ func notRestoredNote(names []string) string {
 // an hour — or at all, since the whole point is to say something the
 // reader has no reason to ask about.
 //
-// Not available everywhere: Codex latches its delivery target from
-// the first request's _meta, so at startup there is nothing to
+// Not available everywhere: a Codex session on the shared daemon is known
+// only from the first request's _meta, so at startup there is nothing to
 // address and the queue is the only way. The queue is therefore the
 // FALLBACK rather than the alternative, and it is used when the push
 // does not happen — never as well, which would say it twice.
@@ -323,6 +323,35 @@ func (h *Hub) sayStartup(note string) {
 		}
 	}
 	h.noteAutoReconnect(note)
+	if harness.CodexReachable() {
+		go h.pushQueuedStartup(pusher)
+	}
+}
+
+// startupPushWait is how long a queued startup notice is still tried as a
+// push, startupPushEvery how often. Codex starts this client before it has
+// opened the session a push goes to, some moments apart.
+var startupPushWait, startupPushEvery = 20 * time.Second, 500 * time.Millisecond
+
+// pushQueuedStartup pushes the queued startup notice once the harness can
+// take it, unless a tool result has carried it by then.
+func (h *Hub) pushQueuedStartup(pusher *harness.Pusher) {
+	for end := time.Now().Add(startupPushWait); time.Now().Before(end); time.Sleep(startupPushEvery) {
+		if ok, _ := pusher.Available(); !ok {
+			continue
+		}
+		h.mu.Lock()
+		note := h.autoReconnect
+		h.autoReconnect = ""
+		h.mu.Unlock()
+		if note == "" {
+			return
+		}
+		if _, err := h.gate().push(pusher, "[hub: "+note+"]"); err != nil {
+			h.noteAutoReconnect(note)
+		}
+		return
+	}
 }
 
 // isPredecessor reports whether pid is another child of the process that
