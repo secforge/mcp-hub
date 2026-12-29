@@ -190,7 +190,7 @@ func (h *Hub) connectAgent(placeholder *session, a *hubconn.Agent, c agentConnec
 	ag.opMu.Unlock()
 	a.OnEvent(func(ev hubconn.AgentEvent) { ag.handleEvent(a, ev) })
 	go ag.remindLoop()
-	return mcp.NewToolResultText(ag.connectSummary(opened, failed)), nil
+	return mcp.NewToolResultText(ag.connectSummary(opened, failed) + "\n" + agentReceiveNote()), nil
 }
 
 // install makes a the agent's socket and opens every conversation it
@@ -1175,6 +1175,19 @@ func unreadNames(ss []*session, limit int) string {
 		parts = append(parts, fmt.Sprintf("and %d more", more))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// agentReceiveNote says how messages of an agent's conversations reach the
+// model. Where they cannot be pushed, a reader who is not told waits for
+// messages that never come.
+func agentReceiveNote() string {
+	if pushOnly() {
+		return "Messages of every conversation are delivered to you as they arrive — nothing to " +
+			"start, no waiting call to make."
+	}
+	return "NOTHING is delivered to you by itself: this client cannot push into your harness. To " +
+		"receive, call hub_wait(connection: <name>), which returns with that conversation's next " +
+		"event, process it and call it again; hub_catch_up reads what already arrived in any of them."
 }
 
 // connectSummary is hub_connect's result for an agent connection: what
