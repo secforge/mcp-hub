@@ -4,3 +4,4 @@
 *.log
 *.secrets.json
 development/remote.env
+/docs/**/*.html
