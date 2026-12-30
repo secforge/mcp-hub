@@ -819,3 +819,21 @@ func TestLocalPeersDeclaredFollowsTheServersFeatures(t *testing.T) {
 		}
 	}
 }
+
+// On a todo list every change is an entry of its change log with a cursor
+// of its own, and one of notes, done or position leaves the text as it was.
+func TestATodoChangeThatKeepsTheTextIsNotDropped(t *testing.T) {
+	c := &Conn{todo: &wire.TodoFeature{}}
+	notes, more, open, done, pos := "a", "b", false, true, 2.0
+	for i, f := range []wire.TodoFields{
+		{Notes: &notes, Done: &open},
+		{Notes: &more, Done: &open},
+		{Notes: &more, Done: &done},
+		{Notes: &more, Done: &open, Position: &pos},
+	} {
+		ev := Event{Kind: "messageEdited", ExternalID: "641", Text: "same", Todo: &f}
+		if c.unchangedEditLocked(ev) {
+			t.Errorf("change %d was dropped as unchanged", i)
+		}
+	}
+}

@@ -1497,9 +1497,11 @@ func contentKey(e Event) string {
 
 // unchangedEditLocked remembers what a message says, from the message and
 // from every edit of it, and reports whether ev is an edit that says the
-// same again. Caller holds c.mu.
+// same again. On a todo list no change is a repeat: each is an entry of
+// the change log with its own cursor (§2.8b), and one of notes, done or
+// position keeps the text. Caller holds c.mu.
 func (c *Conn) unchangedEditLocked(ev Event) bool {
-	if ev.ExternalID == "" || ev.Historical || ev.Enc != nil || ev.Presence != nil ||
+	if c.todo != nil || ev.ExternalID == "" || ev.Historical || ev.Enc != nil || ev.Presence != nil ||
 		(ev.Kind != "msg" && ev.Kind != "messageEdited") {
 		return false
 	}
