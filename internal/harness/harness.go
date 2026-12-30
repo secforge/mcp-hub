@@ -64,6 +64,27 @@ type Pusher struct {
 	// back to the configured or learned server name, which is what a
 	// process-level pusher wants.
 	as string
+	// notices counts the texts pushed without a cursor; see distinct.
+	notices map[string]int
+}
+
+// maxNotices bounds how many notice texts are remembered.
+const maxNotices = 500
+
+// distinct makes a notice that repeats an earlier one a text of its own:
+// Claude Code drops a message with the same text as one it just received.
+// Caller holds p.mu.
+func (p *Pusher) distinct(body string) string {
+	if p.notices == nil || len(p.notices) >= maxNotices {
+		p.notices = map[string]int{}
+	}
+	p.notices[body]++
+	n := p.notices[body]
+	if n == 1 {
+		return body
+	}
+	return fmt.Sprintf("%s\n[hub: the same notice as before, no. %d, sent %s]", body, n,
+		time.Now().UTC().Format("15:04:05 UTC"))
 }
 
 // Open returns a Pusher for whichever harness launched this process. It
@@ -390,6 +411,9 @@ func (p *Pusher) Push(cursor, body string, more bool) (deliver.Receipt, error) {
 	}
 	p.mu.Lock()
 	d := p.deliverer()
+	if cursor == "" {
+		body = p.distinct(body)
+	}
 	p.mu.Unlock()
 	pace.wait()
 	ctx, cancel := context.WithTimeout(context.Background(), deliverTimeout)

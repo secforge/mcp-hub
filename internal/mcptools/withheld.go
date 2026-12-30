@@ -7,15 +7,19 @@ import (
 )
 
 // withheldNotice says, in every tool result, what this Claude Code session
-// is keeping from the model: pushes it refuses or drops, and pushes it
-// holds for the user's approval, as the session itself reported them. A
-// pushed notice would be withheld the same way, so a tool result is the
-// only place this can be said.
+// is keeping from the model: pushes it refuses, single ones it dropped
+// (said once), and pushes it holds for the user's approval, as the session
+// itself reported them. A pushed notice would be withheld the same way, so
+// a tool result is the only place this can be said.
 func withheldNotice(sessions []*session) string {
 	var refused, held []string
 	heldCount := 0
 	reasons := map[string]bool{}
+	var dropped []string
 	for _, s := range sessions {
+		if n, reason := s.inbox.TakeDropped(); n > 0 {
+			dropped = append(dropped, fmt.Sprintf("%d from %s (%s)", n, s.name, noticeText(reason)))
+		}
 		n, ref, reason := s.inbox.Withheld()
 		if ref {
 			refused = append(refused, s.name)
@@ -45,6 +49,13 @@ func withheldNotice(sessions []*session) string {
 			"catch-ups or notices. Read with hub_read(connection, after: <last cursor>) and keep "+
 			"your position with hub_confirm. The cause is this session's crossSessionInbound setting "+
 			"(user, project or local settings); tell the user.", strings.Join(refused, ", "), why))
+	}
+	if len(dropped) > 0 {
+		sort.Strings(dropped)
+		parts = append(parts, fmt.Sprintf("Claude Code DROPPED single pushed message(s): %s. Live "+
+			"delivery goes on; only these did not reach you, and a dropped repeat is one you already "+
+			"have. To be sure nothing is missing, hub_read(connection, after: <last cursor>).",
+			strings.Join(dropped, "; ")))
 	}
 	if heldCount > 0 {
 		sort.Strings(held)

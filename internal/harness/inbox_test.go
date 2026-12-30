@@ -196,3 +196,24 @@ func TestTheSessionsReceiptsSayWhatItWithholds(t *testing.T) {
 		t.Fatal("a receipt from another process, or another control frame, was taken as the session's")
 	}
 }
+
+// A drop is about one push (too fast, a repeat, a full queue): it is told
+// once and says nothing about the pushes after it.
+func TestADroppedPushIsNotARefusal(t *testing.T) {
+	in := &Inbox{parent: 4242}
+	parent := &udsmsg.Peer{PID: 4242, Identified: true}
+	in.handleControl(context.Background(), parent, receiptFrame("dropped", "", "m1"))
+	if _, refused, _ := in.Withheld(); refused {
+		t.Fatal("one dropped push was reported as a refusal of all")
+	}
+	if n, reason := in.TakeDropped(); n != 1 || reason == "" {
+		t.Fatalf("the drop was not reported: n=%d reason=%q", n, reason)
+	}
+	if n, _ := in.TakeDropped(); n != 0 {
+		t.Fatalf("the drop was reported again: n=%d", n)
+	}
+	in.handleControl(context.Background(), parent, receiptFrame("dropped", "refused", "m2"))
+	if _, refused, _ := in.Withheld(); !refused {
+		t.Fatal("a refusal was taken for a single drop")
+	}
+}

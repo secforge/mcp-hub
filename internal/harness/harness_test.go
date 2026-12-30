@@ -1,9 +1,12 @@
 package harness
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/secforge/harness-transport/deliver"
 )
 
 // The attribution is what the model sees naming who spoke, and the field
@@ -124,5 +127,43 @@ func TestAConnectionNameOutranksTheServerName(t *testing.T) {
 	// would otherwise transform it silently.
 	if got := senderName("chat relay!", ""); got != "mcp:chatrelay" {
 		t.Fatalf("senderName() = %q, want the reduced form", got)
+	}
+}
+
+type recordingDeliverer struct {
+	deliver.Deliverer
+	bodies []string
+}
+
+func (r *recordingDeliverer) Deliver(_ context.Context, d deliver.Delivery) (deliver.Receipt, error) {
+	r.bodies = append(r.bodies, d.Body)
+	return deliver.Receipt{}, nil
+}
+
+// Claude Code drops a message with the text of an earlier one, so a notice
+// that says the same again must not be the same text. A message with a
+// cursor is left as it is.
+func TestARepeatedNoticeIsNotTheSameText(t *testing.T) {
+	rec := &recordingDeliverer{}
+	p := PusherForTesting(rec)
+	for range 3 {
+		if _, err := p.Push("", "caught up", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[string]bool{}
+	for i, b := range rec.bodies {
+		if !strings.HasPrefix(b, "caught up") || seen[b] {
+			t.Errorf("notice %d is lost or a repeat: %q", i, b)
+		}
+		seen[b] = true
+	}
+	if rec.bodies[0] != "caught up" {
+		t.Errorf("the first notice was changed: %q", rec.bodies[0])
+	}
+	_, _ = p.Push("c1", "hello", false)
+	_, _ = p.Push("c1", "hello", false)
+	if rec.bodies[4] != "hello" {
+		t.Errorf("a message was changed: %q", rec.bodies[4])
 	}
 }

@@ -57,10 +57,14 @@ type Inbox struct {
 	// held is the pushes the session reported holding for the user's
 	// approval, by message id, until it reports them delivered.
 	held map[string]bool
-	// refusedAt is when the session last reported a push refused or
-	// dropped, and refusal what it said.
+	// refusedAt is when the session last reported a push refused, and
+	// refusal what it said.
 	refusedAt time.Time
 	refusal   string
+	// dropped counts the single pushes the session reported dropping since
+	// TakeDropped last ran, and dropReason is what it said of the last.
+	dropped    int
+	dropReason string
 }
 
 // EnvClaudeSocketName is the harness session's inbox path, which also
@@ -266,10 +270,14 @@ func (i *Inbox) handleControl(_ context.Context, p *udsmsg.Peer, f *udsmsg.Frame
 		i.held[r.OrigMsgID] = true
 	case r.Status == "delivered":
 		delete(i.held, r.OrigMsgID)
-	case r.Status == "dropped" || r.StatusDetail == "refused":
+	case r.StatusDetail == "refused":
 		delete(i.held, r.OrigMsgID)
 		i.refusedAt = time.Now()
 		i.refusal = firstNonEmpty(r.Reason, r.DropReason, r.StatusDetail, r.Status)
+	case r.Status == "dropped":
+		delete(i.held, r.OrigMsgID)
+		i.dropped++
+		i.dropReason = firstNonEmpty(r.Reason, r.DropReason, r.StatusDetail, r.Status)
 	case r.Status == "expired":
 		delete(i.held, r.OrigMsgID)
 	}
@@ -289,8 +297,8 @@ func firstNonEmpty(ss ...string) string {
 const refusalWindow = 15 * time.Minute
 
 // Withheld reports what the session is keeping from the model: how many
-// pushes it holds for approval, and whether it recently refused or
-// dropped one, with what it said.
+// pushes it holds for approval, and whether it recently refused one, with
+// what it said.
 func (i *Inbox) Withheld() (held int, refused bool, reason string) {
 	if i == nil {
 		return 0, false, ""
@@ -299,6 +307,20 @@ func (i *Inbox) Withheld() (held int, refused bool, reason string) {
 	defer i.mu.Unlock()
 	refused = !i.refusedAt.IsZero() && time.Since(i.refusedAt) < refusalWindow
 	return len(i.held), refused, i.refusal
+}
+
+// TakeDropped returns how many single pushes the session dropped since the
+// last call, and what it said of the last one. Read once: a drop is about
+// that push (too fast, a repeat, a full queue), not about the next.
+func (i *Inbox) TakeDropped() (n int, reason string) {
+	if i == nil {
+		return 0, ""
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	n, reason = i.dropped, i.dropReason
+	i.dropped, i.dropReason = 0, ""
+	return n, reason
 }
 
 // TakeDiagnostic returns the last wire fact worth reporting and clears
