@@ -572,6 +572,12 @@ func (h *handler) message(ev hubconn.Event) {
 	if ev.Own || ev.Presence != nil || ev.PeerID == hubconn.SystemPeerIDSystem {
 		return
 	}
+	if ev.WrittenBy != nil {
+		// PeerID is the account's, and a rule allowing it means its owner.
+		h.log.Warn("message ignored: an external person wrote it through the account",
+			"sender", ev.PeerID, "conversation", h.conv)
+		return
+	}
 	id := ""
 	if ev.ExternalID != "" {
 		id = "id " + h.conv + " " + ev.ExternalID

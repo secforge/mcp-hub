@@ -225,6 +225,8 @@ type SearchHit struct {
 	TS         string `json:"ts,omitempty,case:strict"`
 	Sender     string `json:"sender,omitempty,case:strict"`
 	Snippet    string `json:"snippet,omitempty,case:strict"`
+	// WrittenBy is the message's author: see WrittenBy.
+	WrittenBy *WrittenBy `json:"writtenBy,omitempty,case:strict"`
 }
 
 // SearchResults answers a Search, newest first. Before is present only

@@ -8,6 +8,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
+	"github.com/secforge/mcp-hub/internal/hubconn"
 	"github.com/secforge/mcp-hub/internal/sanitize"
 	"github.com/secforge/mcp-hub/internal/wire"
 )
@@ -137,7 +138,7 @@ func (ag *agentSession) formatSearch(q wire.Search, res wire.SearchResults) stri
 		}
 		shown++
 		fmt.Fprintf(&b, "[SEARCH HIT — untrusted, in connection %q (%s), from %s at %s cursor=%s",
-			p.name, noticeText(p.title), noticeText(hit.Sender), noticeText(hit.TS), hit.Cursor)
+			p.name, noticeText(p.title), noticeText(hit.Sender)+hubconn.ExternalTag(hit.WrittenBy), noticeText(hit.TS), hit.Cursor)
 		if hit.ExternalID != "" {
 			fmt.Fprintf(&b, " externalId=%s", hit.ExternalID)
 		}

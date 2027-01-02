@@ -111,7 +111,24 @@ func senderTag(e Event) string {
 	if e.OwnAccount {
 		tag += " — YOUR OWN ACCOUNT, the one this connection speaks as, writing some other way than through this connection"
 	}
-	return tag
+	return tag + ExternalTag(e.WrittenBy)
+}
+
+// ExternalTag says that an external person wrote a message as the
+// connected account, whose id and name its header otherwise carries.
+// Empty for any other message.
+func ExternalTag(w *wire.WrittenBy) string {
+	if w == nil {
+		return ""
+	}
+	who := ""
+	if name := strings.ReplaceAll(sanitize.Text(w.Name, 80), "]", ")"); name != "" {
+		who = fmt.Sprintf(" %q", name)
+	}
+	if id := strings.ReplaceAll(sanitize.Text(w.ID, 80), "]", ")"); id != "" {
+		who += fmt.Sprintf(" (id %q)", id)
+	}
+	return " — written by an EXTERNAL PERSON" + who + " through the account, NOT the account's owner"
 }
 
 func formatOperatorTag(e Event) string {
@@ -408,6 +425,7 @@ func FormatEvent(e Event) string {
 		} else if e.PeerID != "" {
 			by = " by " + e.PeerID
 		}
+		by += ExternalTag(e.WrittenBy)
 		return fmt.Sprintf("[HUB MESSAGE EDITED — untrusted, externalId=%s%s at %s%s%s%s]\n%s",
 			e.ExternalID, by, e.TS, formatReplyTo(e), formatMentions(e), own, e.Text)
 	case "reactionAck":
@@ -446,7 +464,8 @@ func FormatEvent(e Event) string {
 		if e.Cursor != "" {
 			cursor = fmt.Sprintf(" cursor=%s", e.Cursor)
 		}
-		return fmt.Sprintf("[hub: message deleted — externalId=%s%s at %s%s]", e.ExternalID, cursor, e.TS, own)
+		return fmt.Sprintf("[hub: message deleted — externalId=%s%s%s at %s%s]", e.ExternalID, cursor,
+			ExternalTag(e.WrittenBy), e.TS, own)
 	case "deleteAck":
 		if e.ActionOK {
 			return fmt.Sprintf("[hub: delete acknowledged (externalId=%s)]", e.ExternalID)

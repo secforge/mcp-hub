@@ -722,3 +722,22 @@ func TestServeLogsARefusedReply(t *testing.T) {
 		t.Errorf("%d replies logged as not delivered, want 1", n)
 	}
 }
+
+func TestServeNeverRunsForAnExternalPerson(t *testing.T) {
+	f := newFixture(t, agenttest.New(t, grant("c1")), nil,
+		ruleObject("any", `/any`, []string{"*"}, []string{"/bin/sh", "-c", "echo any >> runs"})).serve()
+	f.untilOpen("c1")
+	for i, text := range []string{"/run no", "/any"} {
+		f.srv.Conv("c1", map[string]any{"type": "msg", "peerId": alice, "text": text,
+			"ts": time.Now().UTC().Format(time.RFC3339Nano), "cursor": "g" + strconv.Itoa(i), "externalId": "g" + strconv.Itoa(i),
+			"writtenBy": map[string]any{"id": "g1", "name": "Anna", "origin": "guest"}})
+	}
+	f.srv.Msg("c1", alice, "/run yes", "cur-9")
+	f.untilReplies("c1", 1)
+	if got := f.replies("c1"); f.runs() != "yes" || len(got) != 1 {
+		t.Errorf("runs %q, replies %v", f.runs(), got)
+	}
+	if l := f.log.String(); !strings.Contains(l, "external person") {
+		t.Errorf("the ignored message is not logged:\n%s", l)
+	}
+}

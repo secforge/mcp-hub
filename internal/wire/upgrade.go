@@ -13,11 +13,17 @@ package wire
 // Dialling the agent with T then claims everything committed to it.
 
 // ClientFeaturesHeader is the handshake header naming what this client
-// understands; the server declares FeatureAgentUpgrade only to a client
-// naming ClientFeatureAgentUpgrade in it.
+// understands, comma-separated. The server declares FeatureAgentUpgrade
+// only to a client naming ClientFeatureAgentUpgrade in it, and sends
+// WrittenBy only to one naming ClientFeatureWrittenBy: to any other, what
+// an external person wrote comes under a peerId of that person's own.
 const (
 	ClientFeaturesHeader      = "Hub-Client-Features"
 	ClientFeatureAgentUpgrade = "agentUpgrade"
+	ClientFeatureWrittenBy    = "writtenBy"
+
+	// ClientFeatures is the header's value.
+	ClientFeatures = ClientFeatureAgentUpgrade + ", " + ClientFeatureWrittenBy
 )
 
 // FeatureAgentUpgrade is declared in "joined" where this connection may

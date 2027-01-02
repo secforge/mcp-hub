@@ -46,6 +46,9 @@ func compactReadText(connection string, total int, events []hubconn.Event) strin
 		if e.OwnAccount {
 			flags += " · your own account"
 		}
+		if e.WrittenBy != nil {
+			flags += " · EXTERNAL PERSON, not the account's owner"
+		}
 		if e.Private {
 			flags += " · private"
 		}

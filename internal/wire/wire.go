@@ -475,6 +475,17 @@ type Mention struct {
 	Text   string `json:"text,omitempty,case:strict"`
 }
 
+// WrittenBy names an external person, without a sign-in of their own, who
+// wrote a message AS the connected account: the message's peerId is the
+// account's, and its author is not the account's owner. ID is opaque and
+// stable per person and agent. Present only on what such a person wrote,
+// and always the author, also when someone else edited or deleted it.
+type WrittenBy struct {
+	ID     string `json:"id,omitempty,case:strict"`
+	Name   string `json:"name,omitempty,case:strict"`
+	Origin string `json:"origin,omitempty,case:strict"`
+}
+
 type Msg struct {
 	Type Type `json:"type,case:strict"`
 	// ID is this client's own correlation id for the request — optional,
@@ -501,6 +512,8 @@ type Msg struct {
 	// has left — and is in no member list any more — is still named.
 	// Absent when the server knows none.
 	Name string `json:"name,omitempty,case:strict"`
+	// WrittenBy, server->client: see WrittenBy.
+	WrittenBy *WrittenBy `json:"writtenBy,omitempty,case:strict"`
 	// ExternalLink, server->client, is the message's address in the
 	// platform it was mirrored from (Teams' webUrl), where the server
 	// declares features.externalLinks. Absent when it has none.
@@ -1367,6 +1380,8 @@ type MessageEdited struct {
 	PeerID string `json:"peerId,omitempty,case:strict"`
 	// Name is that peer's display name, where the server knows it.
 	Name string `json:"name,omitempty,case:strict"`
+	// WrittenBy is the message's author: see WrittenBy.
+	WrittenBy *WrittenBy `json:"writtenBy,omitempty,case:strict"`
 	// Enc replaces Text in an encrypted session (§2.11).
 	Enc *Enc `json:"enc,omitempty,case:strict"`
 }
@@ -1518,6 +1533,8 @@ type MessageDeleted struct {
 	// PeerID names who removed it, where the server says — a todo list
 	// does (§2.8b).
 	PeerID string `json:"peerId,omitempty,case:strict"`
+	// WrittenBy is the deleted message's author: see WrittenBy.
+	WrittenBy *WrittenBy `json:"writtenBy,omitempty,case:strict"`
 }
 
 // Identity names a person or account on the platform behind a mirrored

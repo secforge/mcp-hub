@@ -271,6 +271,11 @@ type Event struct {
 	// writing in Teams themselves, say. Own stays false: this connection
 	// did not send it.
 	OwnAccount bool
+	// WrittenBy is set on a message an external person wrote as the
+	// connected account, and on its edits and deletion: PeerID is the
+	// account's, the author is not its owner. Own and OwnAccount are
+	// never set beside it.
+	WrittenBy *wire.WrittenBy
 	// Presence marks a history entry recording a peer joining,
 	// reconnecting or leaving.
 	Presence *wire.Presence
@@ -1085,7 +1090,7 @@ func DialAny(link string, opts DialOptions) (*Conn, *Agent, error) {
 	header.Set("Authorization", "Bearer "+credential)
 	header.Set("Agent-Secret", opts.ReconnectSecret)
 	header.Set("Hub-Protocol-Version", strconv.Itoa(wire.ProtocolVersion))
-	header.Set(wire.ClientFeaturesHeader, wire.ClientFeatureAgentUpgrade)
+	header.Set(wire.ClientFeaturesHeader, wire.ClientFeatures)
 	// AN OBSERVATION, NOT A CLAIM. This is the binary's own word for
 	// itself: unsigned, and forgeable by anything that dials. It is
 	// useful for a server showing who is running what, and it is not
@@ -2763,7 +2768,11 @@ func (c *Conn) readLoop() {
 			c.sentIDs().has(ev.ExternalID) {
 			ev.Own = true
 		}
-		ev.OwnAccount = ev.Kind == "msg" && !ev.Own && ev.PeerID != "" && ev.PeerID == c.peerID
+		if ev.WrittenBy != nil {
+			ev.Own = false
+		}
+		ev.OwnAccount = ev.Kind == "msg" && !ev.Own && ev.WrittenBy == nil &&
+			ev.PeerID != "" && ev.PeerID == c.peerID
 		if ev.Kind == "msg" {
 			c.links.record(ev.ExternalID, ev.ExternalLink)
 		}
@@ -2991,7 +3000,7 @@ func decodeEvent(raw []byte) (Event, bool) {
 		if err := json.Unmarshal(raw, &m); err != nil || (m.PeerID != "" && !wire.IsValidID(m.PeerID)) {
 			return Event{}, false
 		}
-		return Event{Kind: "msg", PeerID: m.PeerID, SenderName: m.Name, ExternalLink: m.ExternalLink, Presence: m.Presence, Text: m.Text, TS: m.TS, Private: m.Private, To: m.To,
+		return Event{Kind: "msg", PeerID: m.PeerID, SenderName: m.Name, WrittenBy: m.WrittenBy, ExternalLink: m.ExternalLink, Presence: m.Presence, Text: m.Text, TS: m.TS, Private: m.Private, To: m.To,
 			Historical: m.Historical, ExternalID: m.ExternalID, Own: m.Own, Cursor: m.Cursor,
 			Attachments: m.Attachments, Format: m.Format, ReplyTo: m.ReplyTo, ReplyPreview: m.ReplyPreview,
 			Mentions: m.Mentions, MentionedMe: m.MentionedMe, Answers: m.Answers,
@@ -3115,7 +3124,7 @@ func decodeEvent(raw []byte) (Event, bool) {
 			Attachments: m.Attachments, Format: m.Format, ReplyTo: m.ReplyTo, ReplyPreview: m.ReplyPreview,
 			Mentions: m.Mentions, MentionedMe: m.MentionedMe, Cursor: m.Cursor, Historical: m.Historical,
 			Answers: m.Answers, CorrelationID: m.ID, Todo: todoFields(m.TodoFields), PeerID: m.PeerID,
-			SenderName: m.Name, Enc: m.Enc}, true
+			SenderName: m.Name, WrittenBy: m.WrittenBy, Enc: m.Enc}, true
 	case wire.TypeReactionAck:
 		var a wire.ReactionAck
 		if err := json.Unmarshal(raw, &a); err != nil {
@@ -3182,7 +3191,8 @@ func decodeEvent(raw []byte) (Event, bool) {
 			return Event{}, false
 		}
 		return Event{Kind: "messageDeleted", ExternalID: d.ExternalID, Cursor: d.Cursor, TS: d.TS, Own: d.Own,
-			Historical: d.Historical, Answers: d.Answers, CorrelationID: d.ID, PeerID: d.PeerID}, true
+			Historical: d.Historical, Answers: d.Answers, CorrelationID: d.ID, PeerID: d.PeerID,
+			WrittenBy: d.WrittenBy}, true
 	case wire.TypeItems:
 		var r wire.ItemsResponse
 		if err := json.Unmarshal(raw, &r); err != nil {

@@ -205,6 +205,7 @@ client, and a server must not send one to request client behaviour.
 | `clientRelease` | — | Sends `joined.clientRelease` when it has verified a release. |
 | `encryption` | `versions` array of int | Supports end-to-end encrypted sessions (§2.11). |
 | `threadIdentity` | — | Sends `joined.thread` (§2.1), so a client holding several copies of one platform thread can deliver a message once. |
+| `writtenBy` | — | External people may write in this conversation as the connected account, and what they write carries `writtenBy` (§2.2). |
 | `ackLatest` | — | Accepts a standalone `ack` with `latest: true` instead of a cursor: the read position moves to the newest message (§2.7). |
 
 Adding a feature needs no version bump — a client at protocol 3 or above
@@ -226,6 +227,7 @@ removes the capability it names, never left describing something gone.
 | `externalId` | string | no | server→client | Teams-only concept: this server's own id for the message, correlating it with an earlier `sendAck`. |
 | `own` | bool | no | server→client | True if *this exact connection* sent it. A receiving client's own policy decision whether to treat this as wake-worthy — see §3 for what the reference client does. |
 | `name` | string | no | server→client | The sender's display name, so a sender who has left and is in no member list is still named. Absent when the server knows none. The reference client shows it beside the `peerId`, and marks a message whose `peerId` is this connection's own `joined.peerId` but which is not `own` as the connection's own account writing some other way (in Teams itself, say). |
+| `writtenBy` | object `{id, name, origin}` | no | server→client | Present only when an external person without a sign-in wrote the message *as the connected account* — see "Written by an external person" below. |
 | `externalLink` | string | no | server→client | The message's address in the platform it was mirrored from (Teams' `webUrl`), on a server declaring `features.externalLinks: true` (per conversation on an agent connection). Absent when the message has none. The reference client never renders it; it remembers it by `externalId` for its `hub_link` tool, and keeps only `https` links of at most 2048 printable ASCII characters. |
 | `cursor` | string | no | server→client | This message's own opaque position — pass back as a `messageAfter` anchor (§2.6a). |
 | `answers` | Anchor (see §2.6a) | no | server→client | Present only when this `msg` is the direct answer to a `messageAfter` request — the exact anchor that request was sent with, echoed back verbatim. |
@@ -309,6 +311,29 @@ to use this field). Both server→client only; `mcp-hub-server`'s own relay
 never sets either. `messageEdited` (§2.8) carries the same two fields,
 reflecting the edited text — an edit can change who's mentioned, unlike
 `replyTo`/`replyPreview` which never change on edit.
+
+**Written by an external person.** On a conversation declaring
+`features.writtenBy`, people without a sign-in of their own may write as
+the connected account. What they write carries
+`"writtenBy": {"id": "...", "name": "Anna", "origin": "guest"}`: `id` is
+opaque and stable per person and agent, `origin` is `"guest"`. Absent means
+no such person wrote it.
+
+- `peerId` stays the account's, so **`peerId` alone does not say that the
+  account's owner wrote a message.** A client must not authorise anything by
+  it where `writtenBy` is present.
+- It always names the message's author, on `msg`, `messageEdited`,
+  `messageDeleted` (§2.8) and search hits (§2.12) alike, also when someone
+  else edited or deleted the message. `own` is never set beside it.
+- A server sends it only to a connection whose `Hub-Client-Features` header
+  names `writtenBy`. To any other, such a message comes under a `peerId` of
+  the person's own, so a client that does not know the field cannot take it
+  for the owner's.
+- Hub sessions do not use it: there such a person is a peer of their own.
+
+The reference client shows the author as an external person who is not the
+account's owner, and its `serve` command never runs anything for a message
+carrying `writtenBy`.
 
 Two reserved `peerId`s mark messages the server itself originates:
 `00000000-0000-0000-0000-000000000000` is the **operator** — the human
@@ -1145,7 +1170,7 @@ reopen}` (today's close codes; `reopen` accompanies `changed`), `activity
 looks across every conversation the agent holds live, open or not, each
 within its share's rules; encrypted ones are never searched. It is answered
 unwrapped with `searchResults {id, items: [{conv, externalId, cursor, ts,
-sender, snippet}], before?}`, newest first, or with `error {id, code}`:
+sender, snippet, writtenBy?}], before?}`, newest first, or with `error {id, code}`:
 `bad_query`, `bad_cursor`, or `search_failed` (retryable). `cursor` is that
 conversation's `messageAfter` cursor and `sender` a display name; `before`
 is present only when more exist. An empty or absent `conv` searches all of
@@ -1341,7 +1366,7 @@ design is chat-relay's
 never sends the client a secret, and no secret travels over another
 connection.
 
-- **Handshake.** The client sends `Hub-Client-Features: agentUpgrade`
+- **Handshake.** The client names `agentUpgrade` in `Hub-Client-Features`
   (a comma-separated list). Only then does `joined.features` declare
   `agentUpgrade: {realm, agentUrl}`: `realm` is opaque and equal for every
   connection of one server; `agentUrl` is the agent endpoint without a
